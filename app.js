@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '0.4.0';
+  const APP_VERSION = '0.5.0';
   const C = window.PitCore;
   const UI_KEY = 'pitlog.ui';
 
@@ -34,7 +34,14 @@
     { id: 'other', label: 'Other' },
   ];
   const typeLabel = id => (SERVICE_TYPES.find(t => t.id === id) || { label: id }).label;
-  const LIVERY = ['#e8392b', '#f28a1c', '#f6c431', '#19b5a5', '#2f6fe4', '#8e5cf0', '#f4efe2'];
+  // Vehicle identifier colours. The first seven are the originals; any other colour can be picked too.
+  const LIVERY_NAMES = {
+    '#e8392b': 'Red', '#f28a1c': 'Orange', '#f6c431': 'Yellow', '#19b5a5': 'Teal', '#2f6fe4': 'Blue', '#8e5cf0': 'Violet', '#f4efe2': 'Cream',
+    '#9b1c2e': 'Burgundy', '#ff6f61': 'Coral', '#b87333': 'Copper', '#c9a227': 'Gold', '#a8d129': 'Lime', '#2fae60': 'Green', '#1e5b3e': 'Racing green',
+    '#7cc4f5': 'Sky blue', '#1d3f8f': 'Navy', '#ff5fa8': 'Pink', '#7a3e9d': 'Plum', '#c3c8d0': 'Silver', '#6b7280': 'Grey', '#3a3f48': 'Graphite',
+  };
+  const LIVERY = Object.keys(LIVERY_NAMES);
+  const SKINS = { original: 'Original', bavaria: 'Bavaria', endurance: 'Endurance', rally: 'Rally', club: 'Club Racer', arcade: 'Arcade', stealth: 'Stealth' };
 
   // F-04: features that could be Pro. All open by default; the dev panel can gate them to try it out.
   const PRO_CANDIDATES = [
@@ -104,7 +111,7 @@
       localStorage.removeItem(k);
       try { localStorage.setItem(C.KEY_V3, json); storageNotice = 'Saved. Storage was full, so the old pre-update copy was removed.'; return; } catch (e) {}
     }
-    storageNotice = 'Could not save: phone storage for this app is full. Back up now.';
+    storageNotice = 'Could not save: storage for this app is full. Back up now.';
   }
   let storageNotice = null; // shown instead of the next routine toast
   // Everything Pit Log keeps in localStorage (current data, rollback copies, model-lookup cache).
@@ -124,6 +131,7 @@
   let fakeToday = null;
 
   // ---------- helpers ----------
+  const onComputer = () => matchMedia('(hover: hover) and (pointer: fine)').matches;
   const $ = (sel, el = document) => el.querySelector(sel);
   const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -213,6 +221,15 @@
   };
   const stripes = '<div class="stripes"><i></i><i></i><i></i></div>';
 
+  // ---------- skins ----------
+  // A per-device preference kept with the UI state (pitlog.ui), so it never touches garage data or sync.
+  const skin = () => SKINS[ui.skin] ? ui.skin : 'original';
+  function applySkin() {
+    document.documentElement.dataset.skin = skin();
+    $('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue('--asphalt').trim();
+    $$('.skin-btn').forEach(b => { const on = b.dataset.skin === skin(); b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); });
+  }
+
   // ---------- render ----------
   function render() {
     $('#topdate').textContent = fmtDate(today()).replace(',', '');
@@ -240,7 +257,8 @@
     return `<div class="empty">${stripes}
       <h3 class="racing">Empty garage</h3>
       <p>Roll your first vehicle in to start logging.</p>
-      <button class="btn primary" data-action="add-vehicle">${ICON.plus} Add vehicle</button></div>`;
+      <button class="btn primary" data-action="add-vehicle">${ICON.plus} Add vehicle</button>
+      ${cloudOn() && !acct() ? '<p style="margin:18px 0 6px">Already using Pit Log on another device?</p><button class="btn ghost" data-action="sign-in">Sign in</button>' : ''}</div>`;
   }
 
   // F-03: backup button in the Pit Wall header
@@ -272,8 +290,8 @@
     html += `<div class="section-head"><h2 class="racing">Recent stops</h2><div class="rule"></div>
       ${db.services.length > 5 ? '<button class="linkish" data-nav="log">See all</button>' : ''}</div>`;
     html += recent.length
-      ? `<div class="list">${recent.map(s => entryHTML(s)).join('')}</div>`
-      : `<p class="muted" style="margin:4px 4px">No services logged yet. Tap <b style="color:var(--red)">+</b> to log one.</p>`;
+      ? `<div class="list recent">${recent.map(s => entryHTML(s)).join('')}</div>`
+      : `<p class="muted" style="margin:4px 4px">No services logged yet. Tap <b style="color:var(--hi)">+</b> to log one.</p>`;
     return html;
   }
 
@@ -294,7 +312,7 @@
     html += garageTabs(v.id);
     const list = servicesFor(v.id).sort(C.byDateDesc);
     const spent = list.reduce((a, s) => a + (Number(s.cost) || 0), 0);
-    html += `<div class="card hero" style="--c:${v.color}">
+    html += `<div class="cols"><div class="col-side"><div class="card hero" style="--c:${v.color}">
       <div class="livery-band"></div>
       <div class="row">
         <button class="hero-open" data-action="open-vehicle" data-vehicle="${v.id}" aria-label="Open vehicle details">
@@ -313,12 +331,12 @@
     html += `<div class="section-head"><h2 class="racing">Oil sticker</h2><div class="rule"></div>
       <span class="eyebrow">every ${fmtNum(v.oilIntervalDist)} ${v.unit} / ${v.oilIntervalMonths} mo</span></div>
       ${stickerHTML(v)}`;
-    html += `<div class="section-head"><h2 class="racing">Service history</h2><div class="rule"></div>
+    html += `</div><div class="col-main"><div class="section-head"><h2 class="racing">Service history</h2><div class="rule"></div>
       <button class="btn sm primary" data-action="add-service" data-vehicle="${v.id}">${ICON.plus} Log</button></div>`;
     html += list.length
       ? `<div class="list">${groupByMonth(list.slice(0, histLimit), s => entryHTML(s, { hideVehicle: true }))}</div>${moreButton(list.length - histLimit, 'hist-more')}`
       : `<p class="muted" style="margin:4px">Nothing logged for this vehicle yet.</p>`;
-    return html;
+    return html + '</div></div>';
   }
 
   // ---------- vehicle screen (F-02, F-25, F-26, F-24) ----------
@@ -327,7 +345,7 @@
     if (!v) { ui.view = 'garage'; return viewGarage(); }
     const tabs = [['build', 'Build sheet'], ['mileage', 'Mileage'], ['purchase', 'Purchase']];
     let html = `<div class="view-title"><button class="back-btn" data-nav="garage">${ICON.back} Garage</button></div>
-      <div class="card hero" style="--c:${v.color}">
+      <div class="cols"><div class="col-side"><div class="card hero" style="--c:${v.color}">
         <div class="livery-band"></div>
         <div class="row">
           <div class="roundel lg" style="--c:${v.color}">${esc(v.number)}</div>
@@ -335,11 +353,11 @@
         </div>
         <button class="btn block ghost" style="margin-top:14px" data-action="ownership-pdf" data-vehicle="${v.id}">${ICON.doc} Ownership record (PDF)${gated('ownershipPdf') ? ' ' + proBadge : ''}</button>
       </div>
-      <div class="seg vtabs">${tabs.map(([id, l]) => `<button data-action="vtab" data-tab="${id}" class="${ui.vTab === id ? 'active' : ''}">${l}</button>`).join('')}</div>`;
+      </div><div class="col-main"><div class="seg vtabs">${tabs.map(([id, l]) => `<button data-action="vtab" data-tab="${id}" class="${ui.vTab === id ? 'active' : ''}">${l}</button>`).join('')}</div>`;
     if (ui.vTab === 'mileage') html += vMileage(v);
     else if (ui.vTab === 'purchase') html += vPurchase(v);
     else html += vBuild(v);
-    return html;
+    return html + '</div></div>';
   }
 
   function lockedPanel(f) {
@@ -472,7 +490,7 @@
       </g>`;
     }).join('');
     return `<div class="card chart-card">
-      <div class="chart-tip" id="chart-tip">Tap a bar for its distance</div>
+      <div class="chart-tip" id="chart-tip">${onComputer() ? 'Point at' : 'Tap'} a bar for its distance</div>
       <svg viewBox="0 0 ${W} ${H}" class="mchart" role="img" aria-label="Distance per ${mode}">
         <line class="axis" x1="0" x2="${W}" y1="${H - padB}" y2="${H - padB}"/>
         ${bars}
@@ -486,7 +504,7 @@
       <span class="eyebrow">${db.services.length} total</span></div>`;
     if (!db.vehicles.length) return html + emptyGarage();
     if (ui.fVehicle !== 'all' && !vehicle(ui.fVehicle)) ui.fVehicle = 'all';
-    html += `<div class="search">${ICON.search}
+    html += `<div class="log-tools"><div class="search">${ICON.search}
       <input type="search" id="log-q" placeholder="Search parts, part #, notes…" value="${esc(ui.q)}" autocomplete="off"></div>
       <div class="chips">
         <button class="chip ${ui.fVehicle === 'all' ? 'active' : ''}" data-action="f-vehicle" data-vehicle="all">All</button>
@@ -496,7 +514,7 @@
       <div class="filter-row"><select id="log-type">
           <option value="all">All service types</option>
           ${SERVICE_TYPES.map(t => `<option value="${t.id}" ${ui.fType === t.id ? 'selected' : ''}>${t.label}</option>`).join('')}
-        </select></div>
+        </select></div></div>
       <div id="log-results">${logResults()}</div>`;
     return html;
   }
@@ -556,10 +574,15 @@
         <div class="sheet-body">${body}</div>
         ${foot ? `<div class="sheet-foot">${foot}</div>` : ''}
       </div></div>`;
-    document.body.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden'; sheetDirty = false;
     if (onMount) onMount($('#sheet-root .sheet'));
   }
-  function closeSheet() { $('#sheet-root').innerHTML = ''; document.body.style.overflow = ''; }
+  function closeSheet() { $('#sheet-root').innerHTML = ''; document.body.style.overflow = ''; sheetDirty = false; }
+  // Clicking outside or pressing Esc is easy to do by accident: ask before throwing away typing.
+  let sheetDirty = false;
+  function dismissSheet() { if (!sheetDirty || confirm('Close without saving?')) closeSheet(); }
+  $('#sheet-root').addEventListener('input', () => { sheetDirty = true; });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#sheet-root .sheet')) dismissSheet(); });
   const optional = '<span class="opt">(optional)</span>';
 
   // --- vehicle form ---
@@ -568,7 +591,7 @@
     if (isNew && gated('vehicleLimit') && !isPro() && db.vehicles.length >= 2) { requirePro('vehicleLimit'); return; }
     const nextNum = pad2((db.vehicles.reduce((m, x) => Math.max(m, parseInt(x.number) || 0), 0) + 1) % 100 || 1);
     v = v || { year: '', make: '', model: '', trim: '', nickname: '', unit: 'km', odometer: '',
-               oilIntervalDist: 8000, oilIntervalMonths: 6, number: nextNum, color: LIVERY[db.vehicles.length % LIVERY.length] };
+               oilIntervalDist: 8000, oilIntervalMonths: 6, number: nextNum, color: LIVERY.find(c => !db.vehicles.some(x => x.color === c)) || LIVERY[0] };
     const yNow = new Date().getFullYear() + 1;
     const years = Array.from({ length: yNow - 1959 }, (_, i) => yNow - i);
     const makeKnown = !v.make || MAKES.includes(v.make);
@@ -602,11 +625,11 @@
         <div class="field"><input type="number" inputmode="numeric" id="vf-int-d" value="${esc(v.oilIntervalDist)}"><span class="hint">distance</span></div>
         <div class="field"><input type="number" inputmode="numeric" id="vf-int-m" value="${esc(v.oilIntervalMonths)}"><span class="hint">months</span></div>
       </div>
-      <div class="grid2">
-        <div class="field"><label>Race number</label><input type="text" id="vf-num" maxlength="3" value="${esc(v.number)}" inputmode="numeric"></div>
-        <div class="field"><label>Livery</label>
-          <div class="swatches" id="vf-color">${LIVERY.map(c => `<button type="button" class="swatch ${v.color === c ? 'active' : ''}" data-c="${c}" style="--c:${c}"></button>`).join('')}</div></div>
-      </div>
+      <div class="field"><label>Race number</label><input type="text" id="vf-num" maxlength="3" value="${esc(v.number)}" inputmode="numeric" style="max-width:120px"></div>
+      <div class="field"><label>Colour</label>
+        <div class="swatches" id="vf-color">${LIVERY.map(c => `<button type="button" class="swatch ${v.color === c ? 'active' : ''}" data-c="${c}" style="--c:${c}" title="${LIVERY_NAMES[c]}" aria-label="${LIVERY_NAMES[c]}"></button>`).join('')}
+          ${LIVERY.includes(v.color) ? '<label class="swatch custom" title="Any colour">' : `<label class="swatch custom active" title="Any colour" data-c="${esc(v.color)}" style="--c:${esc(v.color)}">`}<input type="color" id="vf-custom" aria-label="Any colour" value="${/^#[0-9a-f]{6}$/i.test(v.color) ? v.color : '#e8392b'}"></label></div>
+        <span class="hint">The last one picks any colour.</span></div>
       ${isNew ? '' : `<button class="btn danger block" data-action="delete-vehicle" data-vehicle="${v.id}" style="margin-top:8px">Delete vehicle &amp; its history</button>`}`;
     const foot = `<button class="btn ghost" data-action="close-sheet">Cancel</button>
       <button class="btn primary" data-action="save-vehicle" data-vehicle="${isNew ? '' : v.id}">${isNew ? 'Add to garage' : 'Save'}</button>`;
@@ -653,8 +676,13 @@
           const d = $('#vf-int-d', sheet);
           if (u.dataset.u === 'mi' && d.value === '8000') d.value = 5000;
           if (u.dataset.u === 'km' && d.value === '5000') d.value = 8000; }
-        const sw = e.target.closest('.swatch');
+        const sw = e.target.closest('button.swatch');
         if (sw) $$('.swatch', sheet).forEach(b => b.classList.toggle('active', b === sw));
+      });
+      $('#vf-custom', sheet).addEventListener('input', e => {
+        const box = e.target.parentElement;
+        box.dataset.c = e.target.value; box.style.setProperty('--c', e.target.value);
+        $$('.swatch', sheet).forEach(b => b.classList.toggle('active', b === box));
       });
       if (!isNew && v.make && v.year) { modelTxt.value = v.model; loadModels(); }
     });
@@ -939,7 +967,7 @@
       <label class="check-row"><input type="checkbox" id="of-build" ${nBuild ? 'checked' : 'disabled'}> Include build sheet ${nBuild ? `(${nBuild})` : '<span class="muted">(empty)</span>'}</label>
       <label class="check-row"><input type="checkbox" id="of-purchase" ${v.purchase ? 'checked' : 'disabled'}> Include purchase details ${v.purchase ? '' : '<span class="muted">(none)</span>'}</label>
       <label class="check-row"><input type="checkbox" id="of-costs" checked> Show costs</label>
-      <p class="hint">Next: in the print screen, tap <b>Share → Save to Files</b> to keep it as a PDF.</p>`,
+      <p class="hint">${onComputer() ? 'Next: in the print window, choose <b>Save as PDF</b>.' : 'Next: in the print screen, tap <b>Share → Save to Files</b> to keep it as a PDF.'}</p>`,
       `<button class="btn ghost" data-action="close-sheet">Cancel</button><button class="btn primary" data-action="make-pdf" data-vehicle="${vid}">${ICON.doc} Create PDF</button>`);
   }
   function makePdf(vid) {
@@ -992,20 +1020,24 @@
   function settingsSheet() {
     const size = storedBytes();
     const sizeWarn = size > 4e6 ? `<p class="hint warn" style="margin-top:0"><b>Storage almost full (${(size / 1e6).toFixed(1)} MB of about 5 MB).</b> Back up now; new entries may fail to save.</p>`
-      : size > 2e6 ? `<p class="hint warn" style="margin-top:0">Using ${(size / 1e6).toFixed(1)} MB of about 5 MB of phone storage for this app. Keep backups current.</p>` : '';
+      : size > 2e6 ? `<p class="hint warn" style="margin-top:0">Using ${(size / 1e6).toFixed(1)} MB of about 5 MB of storage for this app. Keep backups current.</p>` : '';
     const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
     const last = db.settings.lastBackupAt;
     openSheet('Setup', `
       ${accountGroup()}
+      <div class="settings-group">
+        <div class="label" style="margin-bottom:8px">Skin</div>
+        <div class="skins">${Object.entries(SKINS).map(([id, name]) => `<button class="skin-btn ${skin() === id ? 'active' : ''}" data-skin="${id}" data-action="skin" aria-pressed="${skin() === id}">${stripes}<span>${name}</span></button>`).join('')}</div>
+      </div>
       <div class="settings-group">
         <div class="label" style="margin-bottom:8px">Backup</div>
         ${sizeWarn}
         <button class="btn block" data-action="export">${ICON.save} Back up now</button>
         <button class="btn ghost block" data-action="import">Restore from backup…</button>
         <p class="hint">${last ? `Last backup ${ago(last)} (${fmtDate(last.slice(0, 10))}).` : 'Never backed up.'}
-          Backups are always called <b>pitlog-backup.json</b>. In the share sheet pick <b>Save to Files</b>, choose the same folder each time, and replace the old copy.</p>
+          ${onComputer() ? 'Saves <b>pitlog-backup.json</b> to your Downloads folder.' : 'Backups are always called <b>pitlog-backup.json</b>. In the share sheet pick <b>Save to Files</b>, choose the same folder each time, and replace the old copy.'}</p>
       </div>
-      ${standalone ? '' : `<div class="settings-group">
+      ${standalone || onComputer() ? '' : `<div class="settings-group">
         <div class="label" style="margin-bottom:8px">Install</div>
         <p class="hint warn" style="margin-top:0">Running in the browser. In Safari tap Share → <b>Add to Home Screen</b> so it opens like an app and iOS keeps your data.</p>
       </div>`}
@@ -1023,6 +1055,7 @@
   const acct = () => db.settings.account || null;
   const linked = () => !!(acct() && acct().linked);
   const cloudOn = () => !!(window.PitSync && PitSync.status().configured);
+  const SIGNED_OUT = 'Signed out. Sign in again to sync.';
   let syncing = false, syncAgain = false, syncError = null, syncT = null, lastSyncStats = null;
   const setAccount = a => { db.settings = { ...db.settings, account: a, ...(a ? { lastUid: a.uid } : {}) }; };
 
@@ -1039,13 +1072,23 @@
       <div class="label" style="margin-bottom:8px">Account</div>
       ${a ? `<button class="btn ghost block acct-btn" data-action="account"><span>${esc(a.email)}</span><small id="sync-line">${a.linked ? esc(syncLine()) : 'Sync is not on yet'}</small></button>`
           : `<button class="btn block" data-action="sign-in">Sign in or create account</button>
-             <p class="hint">Optional. Keeps a copy of your garage in the cloud and syncs it between your devices. Without it, everything stays on this phone.</p>`}
+             <p class="hint">Optional. Keeps a copy of your garage in the cloud and syncs it between your devices. Without it, everything stays on this device.</p>`}
     </div>`;
   }
 
+  // Asked when the app opens signed out. Never blocks: the app works offline and without an account.
+  let askReason = null; // null = opened by the user; 'open' = asked at launch; 'expired' = the session ended
+  function maybeAskSignIn(reason) {
+    if (!cloudOn() || loadError || navigator.onLine === false || $('#sheet-root .sheet')) return;
+    if (reason === 'open' && (acct() || ui.noSignInAsk)) return;
+    askReason = reason;
+    signInSheet('in', acct() ? acct().email : '');
+  }
   function signInSheet(mode = 'in', email = '') {
     const up = mode === 'up';
     openSheet(up ? 'Create account' : 'Sign in', `<form id="auth-form" data-mode="${mode}">
+      ${askReason === 'expired' ? '<p style="margin-top:0">You were signed out. Sign in again to keep syncing. Your garage is still on this device.</p>'
+        : askReason === 'open' ? '<p style="margin-top:0">Keep your garage backed up and the same on all your devices.</p>' : ''}
       <div class="field"><label for="au-email">Email</label><input type="email" id="au-email" name="email" autocomplete="username" inputmode="email" autocapitalize="off" spellcheck="false" value="${esc(email)}" required></div>
       <div class="field"><label for="au-pass">Password</label><input type="password" id="au-pass" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" ${up ? 'minlength="8"' : ''} required>
         ${up ? '<span class="hint">At least 8 characters.</span>' : ''}</div>
@@ -1054,7 +1097,9 @@
       <div class="auth-links">
         <button type="button" class="linkish" data-action="auth-mode" data-mode="${up ? 'in' : 'up'}">${up ? 'I already have an account' : 'Create an account'}</button>
         ${up ? '' : '<button type="button" class="linkish" data-action="auth-reset">Forgot password</button>'}
-      </div></form>`, '');
+      </div></form>
+      ${askReason ? `<button class="btn ghost block" style="margin-top:14px" data-action="close-sheet">Not now</button>` : ''}
+      ${askReason === 'open' ? `<p class="auth-never"><button type="button" class="linkish" data-action="ask-never">Use without an account, don't ask again</button></p>` : ''}`, '');
   }
   async function submitAuth(form) {
     const email = $('#au-email').value.trim(), pass = $('#au-pass').value, go = $('#au-go');
@@ -1087,12 +1132,12 @@
     const both = C.mergeForSync(db, cloudPeek);
     openSheet('Turn on sync', `<div id="link-sheet">
       <div class="card" style="padding:4px 14px;margin-bottom:14px">
-        <div class="detail-row"><span class="l">On this phone</span><span class="v">${n(db)}</span></div>
+        <div class="detail-row"><span class="l">On this device</span><span class="v">${n(db)}</span></div>
         <div class="detail-row"><span class="l">In your account</span><span class="v">${cloudHas ? n(cloudPeek) : 'Empty'}</span></div>
         ${cloudHas ? `<div class="detail-row"><span class="l">After combining</span><span class="v">${n(both)}</span></div>` : ''}
       </div>
-      ${otherOwner && prevUid ? '<p class="hint warn"><b>This phone last synced with a different account.</b> Combining copies its garage into this one.</p>' : ''}
-      ${cloudHas ? '<p>If you typed the same vehicle in on two phones, combining shows it twice. Use the cloud copy instead if this phone has nothing new.</p>' : '<p>This uploads your garage. Nothing on this phone changes.</p>'}
+      ${otherOwner && prevUid ? '<p class="hint warn"><b>This device last synced with a different account.</b> Combining copies its garage into this one.</p>' : ''}
+      ${cloudHas ? '<p>If you typed the same vehicle in on two devices, combining shows it twice. Use the cloud copy instead if this device has nothing new.</p>' : '<p>This uploads your garage. Nothing on this device changes.</p>'}
       <button class="btn ghost block" data-action="export">${ICON.save} Back up first</button>
       ${cloudHas ? '<button class="btn danger block" style="margin-top:8px" data-action="link-cloud">Use the cloud copy only</button>' : ''}</div>`,
       `<button class="btn ghost" data-action="sign-out-now">Cancel</button><button class="btn primary" data-action="link-merge">${cloudHas ? 'Combine' : 'Upload'}</button>`);
@@ -1102,6 +1147,7 @@
     const a = acct();
     if (!a) return;
     setAccount({ uid: a.uid, email: a.email, linked: true });
+    syncError = null; delete ui.noSignInAsk;
     writeStore(); closeSheet(); render();
     await runSync();
     toast(syncError || 'Sync is on');
@@ -1118,10 +1164,11 @@
     if (!linked() || !cloudOn() || loadError) return;
     if (syncing) { syncAgain = true; return; }
     const a = acct(), startedAt = new Date().toISOString();
-    syncing = true; syncError = null; refreshSyncLine();
+    syncing = true; if (syncError !== SIGNED_OUT) syncError = null; refreshSyncLine(); // asked once per launch
     try {
       const u = await PitSync.currentUser();
-      if (!u || u.uid !== a.uid) { syncError = 'Signed out. Sign in again to sync.'; return; }
+      if (!u || u.uid !== a.uid) { if (syncError !== SIGNED_OUT) maybeAskSignIn('expired'); syncError = SIGNED_OUT; return; }
+      syncError = null;
       const res = await PitSync.sync(a.uid, JSON.parse(JSON.stringify(db)), { cursor: a.cursor || null, since: a.lastSyncAt || null });
       if (!acct() || acct().uid !== a.uid) return; // signed out meanwhile
       // Edits made while we were waiting are still in db: merge again rather than overwrite.
@@ -1148,7 +1195,8 @@
       <button class="btn block" data-action="${a.linked ? 'sync-now' : 'link-resume'}">${a.linked ? 'Sync now' : 'Turn on sync'}</button>
       <button class="btn ghost block" style="margin-top:8px" data-action="sign-in">Sign in again</button>
       <button class="btn ghost block" style="margin-top:8px" data-action="sign-out">Sign out</button>
-      <p class="hint">Syncs when you open the app and after each change. Signing out leaves your garage on this phone.</p>
+      <button class="btn ghost block" style="margin-top:8px" data-action="sign-out-clear">Sign out and clear this device</button>
+      <p class="hint">Syncs when you open the app and after each change. Signing out leaves your garage on this device; clear it on a shared or work computer.</p>
       <div class="label" style="margin:18px 0 8px">Danger zone</div>
       <button class="btn danger block" data-action="delete-account">Delete account and cloud data</button>`, '');
   }
@@ -1160,9 +1208,22 @@
     writeStore(); closeSheet(); render();
     try { await PitSync.signOut(); } catch (e) { console.warn('sign-out', e); }
   }
+  async function signOutAndClear() {
+    if (!confirm('Sign out and remove your garage from this device? It stays in your account.')) return;
+    toast('Syncing first…');
+    while (syncing) await new Promise(r => setTimeout(r, 200));
+    await runSync();
+    if (!acct()) return;
+    if ((syncError || !linked()) && !confirm('The last sync did not finish, so recent changes may exist only here. Remove them anyway?')) return;
+    await signOutNow(false);
+    db = { ...C.blank(), settings: { ...db.settings, lastBackupAt: undefined } };
+    takeSnapshot(); writeStore();
+    for (const k of [C.KEY_V1, C.KEY_V2]) localStorage.removeItem(k); // pre-update copies hold the same garage
+    ui.view = 'home'; render(); toast('Signed out and cleared');
+  }
   function deleteAccountSheet() {
     openSheet('Delete account', `<form id="delete-form">
-      <p>This permanently deletes your account and the cloud copy of your garage. The copy on this phone stays.</p>
+      <p>This permanently deletes your account and the cloud copy of your garage. The copy on this device stays.</p>
       <input type="email" autocomplete="username" value="${esc(acct().email)}" hidden>
       <div class="field"><label for="da-pass">Password</label><input type="password" id="da-pass" autocomplete="current-password" required></div>
       <p class="hint warn" id="da-msg" role="alert"></p>
@@ -1186,7 +1247,7 @@
         <div class="seg" id="dv-ent">${['free', 'pro'].map(e => `<button data-action="dv-ent" data-ent="${e}" class="${db.settings.entitlement === e ? 'active' : ''}">${e === 'pro' ? 'Pro' : 'Free'}</button>`).join('')}</div>
         <div class="label" style="margin:14px 0 6px">Gate behind Pro (when Free)</div>
         ${PRO_CANDIDATES.map(f => `<label class="check-row"><input type="checkbox" data-gate="${f.id}" ${gates[f.id] ? 'checked' : ''}> ${f.label}</label>`).join('')}
-        <p class="hint">Nothing is gated by default. These switches only change this phone.</p>
+        <p class="hint">Nothing is gated by default. These switches only change this device.</p>
       </div>
       <div class="settings-group">
         <div class="label" style="margin-bottom:8px">Test date (F-06)</div>
@@ -1265,7 +1326,7 @@
     const name = 'pitlog-backup.json';
     const file = new File([blob], name, { type: 'application/json' });
     const mark = () => { db.settings.lastBackupAt = nowIso; save(); render(); };
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    if (!onComputer() && navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file] }); mark(); toast('Backup shared'); }
       catch (e) { if (e && e.name !== 'AbortError') toast('Share failed: ' + e.message); }
     } else {
@@ -1293,10 +1354,10 @@
         <div class="card" style="padding:4px 14px;margin-bottom:14px">
           <div class="detail-row"><span class="l">Backup file</span><span class="v">${count(incoming)}</span></div>
           ${incoming.exportedAt ? `<div class="detail-row"><span class="l">Made</span><span class="v">${fmtDate(incoming.exportedAt.slice(0, 10))}</span></div>` : ''}
-          <div class="detail-row"><span class="l">On this phone</span><span class="v">${count(db)}</span></div>
+          <div class="detail-row"><span class="l">On this device</span><span class="v">${count(db)}</span></div>
         </div>
-        <p><b>Merge</b> adds the ${added.vehicles} vehicles and ${added.services} entries this phone doesn't have. Nothing here changes.</p>
-        <p><b>Replace</b> makes this phone match the backup exactly. Anything not in the backup is lost.</p>`,
+        <p><b>Merge</b> adds the ${added.vehicles} vehicles and ${added.services} entries this device doesn't have. Nothing here changes.</p>
+        <p><b>Replace</b> makes this device match the backup exactly. Anything not in the backup is lost.</p>`,
         `<button class="btn ghost" data-action="import-merge">Merge</button><button class="btn primary" data-action="import-replace">Replace</button>`);
     };
     r.readAsText(file);
@@ -1335,16 +1396,17 @@
   document.addEventListener('click', e => {
     const nav = e.target.closest('[data-nav]');
     if (nav) { ui.view = nav.dataset.nav; logLimit = 100; histLimit = 30; closeSheet(); render(); window.scrollTo(0, 0); return; }
-    const bar = e.target.closest('.mchart .bar');
-    if (bar) { $$('.mchart .bar').forEach(b => b.classList.toggle('on', b === bar)); $('#chart-tip').textContent = bar.dataset.tip; return; }
+    if (showBar(e)) return;
     const a = e.target.closest('[data-action]');
     if (!a) return;
     const act = a.dataset.action, vid = a.dataset.vehicle, id = a.dataset.id;
     switch (act) {
-      case 'sheet-bg': if (e.target === a) closeSheet(); break;
+      case 'sheet-bg': if (e.target === a) dismissSheet(); break;
       case 'close-sheet': closeSheet(); break;
       case 'settings': settingsSheet(); break;
-      case 'sign-in': signInSheet('in', acct() ? acct().email : ''); break;
+      case 'skin': ui.skin = a.dataset.skin; saveUI(); applySkin(); break;
+      case 'sign-in': askReason = null; signInSheet('in', acct() ? acct().email : ''); break;
+      case 'ask-never': ui.noSignInAsk = true; saveUI(); closeSheet(); toast('OK. You can sign in any time from Setup'); break;
       case 'auth-mode': signInSheet(a.dataset.mode, $('#au-email').value.trim()); break;
       case 'auth-reset': resetPass(); break;
       case 'account': accountSheet(); break;
@@ -1352,10 +1414,11 @@
       case 'link-resume': linkAccount({ uid: acct().uid, email: acct().email }).catch(e => toast(PitSync.explain(e))); break;
       case 'link-merge': turnOnSync(); break;
       case 'link-cloud':
-        if (confirm('Replace the garage on this phone with the cloud copy?')) { db = { ...C.blank(), settings: db.settings }; takeSnapshot(); turnOnSync(); }
+        if (confirm('Replace the garage on this device with the cloud copy?')) { db = { ...C.blank(), settings: db.settings }; takeSnapshot(); turnOnSync(); }
         break;
       case 'sign-out-now': signOutNow(); break;
-      case 'sign-out': if (confirm('Sign out? Your garage stays on this phone but stops syncing.')) signOutNow().then(() => toast('Signed out')); break;
+      case 'sign-out': if (confirm('Sign out? Your garage stays on this device but stops syncing.')) signOutNow().then(() => toast('Signed out')); break;
+      case 'sign-out-clear': signOutAndClear(); break;
       case 'delete-account': deleteAccountSheet(); break;
       case 'add-vehicle': vehicleForm(); break;
       case 'edit-vehicle': vehicleForm(vehicle(vid)); break;
@@ -1411,7 +1474,7 @@
         toast(`Merged: +${added.vehicles} vehicles, +${added.services} entries`); break;
       }
       case 'import-replace':
-        if (confirm('Replace everything on this phone with the backup?')) {
+        if (confirm('Replace everything on this device with the backup?')) {
           const old = db;
           db = C.replaceData(db, pendingImport); pendingImport = null;
           // Signed in: treat the restore as edits and deletes, so the cloud and other phones end up matching it too.
@@ -1420,7 +1483,7 @@
         }
         break;
       case 'wipe':
-        if (confirm('Erase ALL vehicles and service history from this phone?' + (acct() ? ' You will be signed out; the cloud copy stays in your account.' : '')) && confirm('Really? Back up first if unsure.')) {
+        if (confirm('Erase ALL vehicles and service history from this device?' + (acct() ? ' You will be signed out; the cloud copy stays in your account.' : '')) && confirm('Really? Back up first if unsure.')) {
           if (acct()) signOutNow(); db = { ...C.blank(), settings: db.settings }; takeSnapshot(); save(); closeSheet(); render(); toast('All data erased');
         }
         break;
@@ -1436,6 +1499,12 @@
       case 'apply-update': if (waitingSW) waitingSW.postMessage({ type: 'SKIP_WAITING' }); else location.reload(); break;
     }
   });
+  function showBar(e) {
+    const bar = e.target.closest && e.target.closest('.mchart .bar');
+    if (bar) { $$('.mchart .bar').forEach(b => b.classList.toggle('on', b === bar)); $('#chart-tip').textContent = bar.dataset.tip; }
+    return !!bar;
+  }
+  document.addEventListener('mouseover', showBar);
   document.addEventListener('submit', e => {
     e.preventDefault();
     if (e.target.id === 'auth-form') submitAuth(e.target);
@@ -1454,9 +1523,11 @@
   });
 
   // ---------- boot ----------
+  applySkin();
   render();
   // Sync on open, when coming back to the app, and when the connection returns.
   scheduleSync(300);
+  maybeAskSignIn('open');
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') scheduleSync(500);
     else if (linked() && syncT) runSync(); // leaving: send a pending change now
