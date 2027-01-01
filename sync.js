@@ -1,6 +1,6 @@
 /* Pit Log account + cloud sync adapter: Firebase Auth (email/password) + Cloud Firestore.
  *
- * The Firebase SDK is only downloaded when firebase-config.js contains a config. With null, the app makes no network calls.
+ * The Firebase SDK (vendor/) is only loaded when firebase-config.js contains a config. With null, the app makes no network calls.
  * Uses Firestore "lite" (plain requests, no background connection), so an offline call fails fast instead of hanging.
  *
  * Firestore layout (one document per record):
@@ -12,7 +12,7 @@
 (function (root) {
   'use strict';
   const SDK = '13.5.1';
-  const BASE = `https://www.gstatic.com/firebasejs/${SDK}`;
+  const SDK_FILE = `./vendor/firebase-${SDK}.js`; // served with the app, so blockers and filters that stop Google's CDN don't matter
   const cfg = () => root.PITLOG_FIREBASE || null;
   let loading = null;
 
@@ -24,9 +24,8 @@
   function load() {
     if (!cfg()) return Promise.reject(new Error('Firebase is not configured.'));
     if (!loading) loading = (async () => {
-      const [app, A, F] = await Promise.all([
-        import(`${BASE}/firebase-app.js`), import(`${BASE}/firebase-auth.js`), import(`${BASE}/firebase-firestore-lite.js`)]);
-      const a = app.initializeApp(cfg());
+      const A = await import(SDK_FILE), F = A;
+      const a = A.initializeApp(cfg());
       const auth = A.initializeAuth(a, { persistence: [A.indexedDBLocalPersistence, A.browserLocalPersistence] });
       return { auth, A, db: F.getFirestore(a), F };
     })().catch(e => { loading = null; throw e; });

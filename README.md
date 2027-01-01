@@ -9,6 +9,7 @@ Personal vehicle maintenance tracker. Static PWA (no backend, no account); data 
 | `core.js` | Data logic: migration, oil sticker, search, mileage, build sheet, import/export, sync merge. No DOM. |
 | `sync.js` | Account + cloud sync adapter (Firebase Auth + Firestore) |
 | `firebase-config.js` | Firebase project config. `null` = offline only (how it ships). |
+| `vendor/firebase-13.5.1.js` | Firebase SDK (only the parts used), bundled from npm with esbuild. Loaded only for accounts. |
 | `firestore.rules` | Firestore security rules to paste into the Firebase console |
 | `sw.js` | Service worker: offline cache + "New version available" update flow |
 | `tests/run-tests.js` | Migration, behaviour and sync-merge tests (Node, no dependencies) |

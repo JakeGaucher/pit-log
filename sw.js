@@ -6,7 +6,7 @@ const VERSION = '0.4.0';
 const CACHE = 'pitlog-v' + VERSION;
 // Firebase SDK files never change for a given version: keep them so a signed-in app still opens its account offline.
 const SDK_CACHE = 'pitlog-sdk-13.5.1';
-const SDK_URL = 'https://www.gstatic.com/firebasejs/13.5.1/';
+const SDK_URL = new URL('./vendor/firebase-13.5.1.js', self.location).href; // loaded only once someone signs in, then kept
 const SHELL = ['./', './index.html', './app.css', './firebase-config.js', './core.js', './sync.js', './app.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 
@@ -24,7 +24,7 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  if (e.request.method === 'GET' && e.request.url.startsWith(SDK_URL)) {
+  if (e.request.method === 'GET' && e.request.url === SDK_URL) {
     e.respondWith(caches.open(SDK_CACHE).then(c => c.match(e.request.url).then(hit => hit ||
       fetch(e.request).then(res => { if (res.ok) c.put(e.request.url, res.clone()); return res; }))));
     return;
