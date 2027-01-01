@@ -2,13 +2,13 @@
 // Cache-first app shell so the app opens instantly and offline. A new release installs in the
 // background and waits; the page shows "New version available — Reload" (F-05).
 // >>> Bump VERSION on every deploy. <<<
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const CACHE = 'pitlog-v' + VERSION;
 // Firebase SDK files never change for a given version: keep them so a signed-in app still opens its account offline.
 const SDK_CACHE = 'pitlog-sdk-13.5.1';
 const SDK_URL = new URL('./vendor/firebase-13.5.1.js', self.location).href; // loaded only once someone signs in, then kept
 const SHELL = ['./', './index.html', './app.css', './firebase-config.js', './core.js', './sync.js', './app.js', './manifest.webmanifest',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
+  './icons/app-32.png', './icons/app-180.png', './icons/app-192.png', './icons/app-512.png', './icons/app.svg'];
 
 self.addEventListener('install', e => {
   // Fetch fresh copies (bypass HTTP cache) so the new cache never holds stale files.

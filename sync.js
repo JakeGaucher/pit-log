@@ -136,14 +136,14 @@
     'auth/network-request-failed': 'No connection. Try again when you’re online.',
     'auth/operation-not-allowed': 'Email sign-in isn’t switched on in the Firebase project.',
     'permission-denied': 'The cloud refused access. Check the Firestore rules are published.',
-    'resource-exhausted': 'Cloud limit reached for today. Your data is safe on this phone.',
-    'unavailable': 'No connection. Your data is safe on this phone.',
+    'resource-exhausted': 'Cloud limit reached for today. Your data is safe on this device.',
+    'unavailable': 'No connection. Your data is safe on this device.',
   };
   function explain(e) {
     const code = String((e && e.code) || '').replace(/^firestore\//, '');
     if (MESSAGES[code]) return MESSAGES[code];
     if ((root.navigator && root.navigator.onLine === false) || /import|fetch|load failed/i.test((e && e.message) || '')) return MESSAGES.unavailable;
-    return 'Something went wrong' + (code ? ` (${code})` : '') + '. Your data is safe on this phone.';
+    return 'Something went wrong' + (code ? ` (${code})` : '') + '. Your data is safe on this device.';
   }
 
   root.PitSync = { SDK, status, currentUser, signUp, signIn, resetPassword, signOut, deleteAccount, pull, sync, explain };

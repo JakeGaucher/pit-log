@@ -179,6 +179,7 @@ main {
 
 /* ---------- Oil service sticker ---------- */
 .sticker {
+  container-type: inline-size;
   position: relative; z-index: 1;
   background: var(--cream);
   color: var(--ink);
@@ -624,3 +625,63 @@ input:focus, select:focus, textarea:focus { border-color: var(--yellow); }
 .auth-links { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; }
 .auth-links .linkish { font-size: 14px; min-height: 40px; }
 #au-msg:empty, #da-msg:empty { display: none; }
+
+/* the generic .empty card style leaked into empty stickers */
+.sticker.empty { border: 0; padding: 0 0 12px; text-align: left; border-radius: 10px; }
+.sticker.empty .stripes { height: 100%; margin: 0 12px 0 0; width: auto; }
+
+/* =================== v0.5 computer layout =================== */
+/* Sticker type scales with the sticker, not the screen, so dates never clip in narrow cards */
+@supports (font-size: 1cqi) { .sticker .due-val { font-size: clamp(15px, 6.9cqi, 27px); } }
+:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+
+@media (hover: hover) and (pointer: fine) {
+  .entry:hover, .build-row:hover, .gtab:not(.active):hover, .chip:not(.active):hover, .backup-btn:hover, .stat.tap:hover { background: var(--panel-2); }
+  .btn:hover, .fab:hover { filter: brightness(1.12); }
+  .tab:hover, .back-btn:hover { color: var(--text); }
+}
+/* no side-scrolling with a mouse: let strips wrap */
+@media (min-width: 700px) {
+  .garage-tabs, .chips { flex-wrap: wrap; overflow: visible; }
+  .rail { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); overflow: visible; }
+  .rail > * { max-width: none; }
+}
+@media (min-width: 960px) and (min-height: 480px) {
+  .app { padding-left: 216px; }
+  .topbar { background: none; backdrop-filter: none; -webkit-backdrop-filter: none; position: static; padding: 30px 0 0; height: 30px; z-index: auto; }
+  .topdate { position: fixed; left: 28px; bottom: 22px; z-index: 31; }
+  .logo { position: fixed; left: 28px; top: 28px; z-index: 31; }
+  .fake-banner:not([hidden]) + .app .topbar { padding-top: 30px; }
+  .tabbar {
+    top: 0; right: auto; width: 216px; padding: 92px 14px 20px;
+    display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+    border-top: 0; border-right: 1px solid var(--line); background: #15171b;
+  }
+  .tab { flex-direction: row; gap: 12px; font-size: 13px; padding: 12px 14px; border-radius: 10px; }
+  .tab.active { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--red); }
+  .tab svg { width: 20px; height: 20px; }
+  .fab { order: -1; width: 100%; height: 46px; margin: 0 0 14px; border-radius: 10px; transform: none; display: flex; align-items: center; justify-content: center; gap: 8px; box-shadow: inset 0 -3px 0 rgba(0,0,0,.18); }
+  .fab svg { width: 18px; height: 18px; transform: none; }
+  .fab::after { content: "Log service"; color: #fff; font-weight: 900; font-style: italic; text-transform: uppercase; letter-spacing: .08em; font-size: 13px; }
+
+  main { max-width: 1240px; padding: 0 36px 48px; }
+  .view-title { margin-top: 0; }
+  .view-title h1 { font-size: 36px; }
+  .rail, .garage-tabs, .chips { margin-left: 0; margin-right: 0; padding-left: 0; padding-right: 0; }
+  .rail { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+
+  .cols { display: grid; grid-template-columns: minmax(340px, 420px) minmax(0, 1fr); gap: 32px; align-items: start; }
+  .col-side { position: sticky; top: 20px; }
+  .col-main > .section-head:first-child, .col-main > .vtabs { margin-top: 0; }
+  .list.recent { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); }
+
+  .log-tools { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 10px; }
+  .log-tools .chips { grid-column: 1 / -1; grid-row: 2; margin-top: 0; }
+  .log-tools .filter-row { margin-top: 0; }
+
+  .sheet-wrap { align-items: center; padding: 24px; }
+  .sheet { max-width: 580px; max-height: calc(100vh - 48px); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 30px 80px rgba(0,0,0,.6); }
+  .toast { left: calc(50% + 108px); bottom: 32px; }
+  .update-banner { left: 252px; right: 36px; bottom: 24px; }
+  .chart-card { max-width: 720px; }
+}
