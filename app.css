@@ -714,3 +714,5 @@ input:focus, select:focus, textarea:focus { border-color: var(--hi); }
 .swatch.custom:not([data-c]) { background: conic-gradient(#e8392b, #f6c431, #2fbf71, #22d3ee, #2f6fe4, #c13fd1, #e8392b); }
 .swatch.custom input { position: absolute; inset: -6px; width: 200%; height: 200%; min-height: 0; padding: 0; opacity: 0; cursor: pointer; }
 .swatch:focus-within { outline: 2px solid var(--hi); outline-offset: 3px; }
+.auth-never { text-align: center; margin: 8px 0 0; }
+.auth-never .linkish { color: var(--muted); min-height: 40px; }

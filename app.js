@@ -1055,6 +1055,7 @@
   const acct = () => db.settings.account || null;
   const linked = () => !!(acct() && acct().linked);
   const cloudOn = () => !!(window.PitSync && PitSync.status().configured);
+  const SIGNED_OUT = 'Signed out. Sign in again to sync.';
   let syncing = false, syncAgain = false, syncError = null, syncT = null, lastSyncStats = null;
   const setAccount = a => { db.settings = { ...db.settings, account: a, ...(a ? { lastUid: a.uid } : {}) }; };
 
@@ -1075,9 +1076,19 @@
     </div>`;
   }
 
+  // Asked when the app opens signed out. Never blocks: the app works offline and without an account.
+  let askReason = null; // null = opened by the user; 'open' = asked at launch; 'expired' = the session ended
+  function maybeAskSignIn(reason) {
+    if (!cloudOn() || loadError || navigator.onLine === false || $('#sheet-root .sheet')) return;
+    if (reason === 'open' && (acct() || ui.noSignInAsk)) return;
+    askReason = reason;
+    signInSheet('in', acct() ? acct().email : '');
+  }
   function signInSheet(mode = 'in', email = '') {
     const up = mode === 'up';
     openSheet(up ? 'Create account' : 'Sign in', `<form id="auth-form" data-mode="${mode}">
+      ${askReason === 'expired' ? '<p style="margin-top:0">You were signed out. Sign in again to keep syncing. Your garage is still on this device.</p>'
+        : askReason === 'open' ? '<p style="margin-top:0">Keep your garage backed up and the same on all your devices.</p>' : ''}
       <div class="field"><label for="au-email">Email</label><input type="email" id="au-email" name="email" autocomplete="username" inputmode="email" autocapitalize="off" spellcheck="false" value="${esc(email)}" required></div>
       <div class="field"><label for="au-pass">Password</label><input type="password" id="au-pass" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" ${up ? 'minlength="8"' : ''} required>
         ${up ? '<span class="hint">At least 8 characters.</span>' : ''}</div>
@@ -1086,7 +1097,9 @@
       <div class="auth-links">
         <button type="button" class="linkish" data-action="auth-mode" data-mode="${up ? 'in' : 'up'}">${up ? 'I already have an account' : 'Create an account'}</button>
         ${up ? '' : '<button type="button" class="linkish" data-action="auth-reset">Forgot password</button>'}
-      </div></form>`, '');
+      </div></form>
+      ${askReason ? `<button class="btn ghost block" style="margin-top:14px" data-action="close-sheet">Not now</button>` : ''}
+      ${askReason === 'open' ? `<p class="auth-never"><button type="button" class="linkish" data-action="ask-never">Use without an account, don't ask again</button></p>` : ''}`, '');
   }
   async function submitAuth(form) {
     const email = $('#au-email').value.trim(), pass = $('#au-pass').value, go = $('#au-go');
@@ -1134,6 +1147,7 @@
     const a = acct();
     if (!a) return;
     setAccount({ uid: a.uid, email: a.email, linked: true });
+    syncError = null; delete ui.noSignInAsk;
     writeStore(); closeSheet(); render();
     await runSync();
     toast(syncError || 'Sync is on');
@@ -1150,10 +1164,11 @@
     if (!linked() || !cloudOn() || loadError) return;
     if (syncing) { syncAgain = true; return; }
     const a = acct(), startedAt = new Date().toISOString();
-    syncing = true; syncError = null; refreshSyncLine();
+    syncing = true; if (syncError !== SIGNED_OUT) syncError = null; refreshSyncLine(); // asked once per launch
     try {
       const u = await PitSync.currentUser();
-      if (!u || u.uid !== a.uid) { syncError = 'Signed out. Sign in again to sync.'; return; }
+      if (!u || u.uid !== a.uid) { if (syncError !== SIGNED_OUT) maybeAskSignIn('expired'); syncError = SIGNED_OUT; return; }
+      syncError = null;
       const res = await PitSync.sync(a.uid, JSON.parse(JSON.stringify(db)), { cursor: a.cursor || null, since: a.lastSyncAt || null });
       if (!acct() || acct().uid !== a.uid) return; // signed out meanwhile
       // Edits made while we were waiting are still in db: merge again rather than overwrite.
@@ -1390,7 +1405,8 @@
       case 'close-sheet': closeSheet(); break;
       case 'settings': settingsSheet(); break;
       case 'skin': ui.skin = a.dataset.skin; saveUI(); applySkin(); break;
-      case 'sign-in': signInSheet('in', acct() ? acct().email : ''); break;
+      case 'sign-in': askReason = null; signInSheet('in', acct() ? acct().email : ''); break;
+      case 'ask-never': ui.noSignInAsk = true; saveUI(); closeSheet(); toast('OK. You can sign in any time from Setup'); break;
       case 'auth-mode': signInSheet(a.dataset.mode, $('#au-email').value.trim()); break;
       case 'auth-reset': resetPass(); break;
       case 'account': accountSheet(); break;
@@ -1511,6 +1527,7 @@
   render();
   // Sync on open, when coming back to the app, and when the connection returns.
   scheduleSync(300);
+  maybeAskSignIn('open');
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') scheduleSync(500);
     else if (linked() && syncT) runSync(); // leaving: send a pending change now
