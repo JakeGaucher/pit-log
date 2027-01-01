@@ -7,9 +7,9 @@ Personal vehicle maintenance tracker. Static PWA (no backend, no account); data 
 |---|---|
 | `index.html`, `app.css`, `app.js` | The app UI |
 | `core.js` | Data logic: migration, oil sticker, search, mileage, build sheet, import/export, sync merge. No DOM. |
-| `sync.js` | Account + cloud sync adapter (Firebase Auth + Firestore). **Not switched on yet.** |
+| `sync.js` | Account + cloud sync adapter (Firebase Auth + Firestore) |
 | `firebase-config.js` | Firebase project config. `null` = offline only (how it ships). |
-| `firestore.rules` | Firestore security rules to paste into the Firebase console when accounts go live |
+| `firestore.rules` | Firestore security rules to paste into the Firebase console |
 | `sw.js` | Service worker: offline cache + "New version available" update flow |
 | `tests/run-tests.js` | Migration, behaviour and sync-merge tests (Node, no dependencies) |
 
@@ -24,14 +24,19 @@ Personal vehicle maintenance tracker. Static PWA (no backend, no account); data 
 - Every record has `updatedAt`, and deletes are kept as `tombstones`, so data is ready for sync.
 - Backups are always called `pitlog-backup.json` and include `exportedAt`. Importing runs the same `migrate()` and refuses files from a newer version.
 
-## Accounts (groundwork, not live)
-Nothing below is needed to use the app. When it's time to switch accounts on:
-1. Create a Firebase project. For the Firestore location, pick `northamerica-northeast1` (Montréal) to keep data in Canada.
-2. **Authentication → Sign-in method:** enable Google. Apple sign-in needs an Apple Developer account.
-3. **Authentication → Settings → Authorized domains:** add `jakegaucher.github.io`.
-4. **Firestore Database → Rules:** paste `firestore.rules` and publish.
-5. **Project settings → Your apps → Web app:** copy the config into `firebase-config.js`, then bump the version in `sw.js`.
-6. A later release wires the sign-in UI to `PitSync.signIn()` / `PitSync.syncNow()`.
+## Accounts and sync (optional)
+Email and password sign-in (Firebase Auth) with a cloud copy in Firestore. Hidden while `firebase-config.js` is `null`. The app always works offline and without an account.
+
+Setup, once:
+1. Create a Firebase project (free Spark plan).
+2. **Security → Authentication → Sign-in method:** enable Email/password. In **Settings → Authorized domains**, add `jakegaucher.github.io`.
+3. **Databases & Storage → Firestore → Add database:** Standard edition, ID `(default)`, location `northamerica-northeast1` (permanent), Production mode.
+4. **Firestore → Rules:** paste `firestore.rules` and publish.
+5. **Project settings → Your apps → Web app:** copy the config into `firebase-config.js`, then bump the version.
+
+Google sign-in is deliberately left out: Firebase's redirect flow is blocked in Safari for apps hosted outside Firebase, and popups are unreliable in Home Screen apps.
+
+How it syncs: on open, on returning to the app, and about 4 seconds after a change. Only documents newer than the last sync are read. The newest edit of a record wins; deletes are carried as tombstones.
 
 ## Hidden dev panel
-Setup → tap the version line 5 times. Free/Pro toggle, per-feature Pro gates (all off by default), test date, sample data, account preview.
+Setup → tap the version line 5 times. Free/Pro toggle, per-feature Pro gates (all off by default), test date, sample data, sync details.

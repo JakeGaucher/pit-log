@@ -226,6 +226,9 @@
     else db.tombstones.push({ collection, id, deletedAt: nowIso });
   }
 
+  /** JSON with sorted keys: Firestore returns fields in its own order, so plain JSON can't be compared. */
+  const canon = x => JSON.stringify(x, (k, v) => isObj(v) ? Object.fromEntries(Object.keys(v).sort().map(q => [q, v[q]])) : v);
+
   /** Merge two copies of the data (e.g. this phone and the cloud). Per record the newest updatedAt wins
    *  (ties broken deterministically); a tombstone removes a record unless the record was edited after the delete.
    *  Settings are device-specific and always come from `local`. Pure: inputs are not changed. */
@@ -243,12 +246,15 @@
         const cur = byId.get(r.id);
         if (!cur) { byId.set(r.id, r); continue; }
         const a = cur.updatedAt || '', b = r.updatedAt || '';
-        if (b > a || (b === a && JSON.stringify(r) > JSON.stringify(cur))) byId.set(r.id, r);
+        if (b > a || (b === a && canon(r) > canon(cur))) byId.set(r.id, r);
       }
       out[c] = [...byId.values()].filter(r => {
         const t = tomb.get(c + '\u0000' + r.id);
         return !t || (r.updatedAt || '') > t.deletedAt;
-      }).sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+      }).sort((x, y) => { // creation order, as the app shows it; same result on every device
+        const a = (x.createdAt || '') + '\u0000' + x.id, b = (y.createdAt || '') + '\u0000' + y.id;
+        return a < b ? -1 : a > b ? 1 : 0;
+      });
     }
     out.tombstones = [...tomb.values()].sort((x, y) => key(x) < key(y) ? -1 : 1);
     return out;
@@ -275,7 +281,8 @@
   }
   function exportPayload(db, nowIso) {
     const { exportedAt, ...rest } = db;
-    return { ...rest, exportedAt: nowIso };
+    // The signed-in account belongs to this phone, not to the backup file.
+    return { ...rest, settings: { ...rest.settings, account: null, ...(rest.settings && rest.settings.lastUid ? { lastUid: null } : {}) }, exportedAt: nowIso };
   }
 
   return {
@@ -283,6 +290,6 @@
     parseDate, isoDate, addMonths, addDays, daysBetween,
     blank, migrate, servicesFor, byDateDesc, currentOdo, oilStatus, entryTitle, filterServices,
     odometerReadings, mileageBuckets, avgPerDay, syncBuildFromService, replaceData, mergeData, exportPayload,
-    bury, mergeForSync, haystack,
+    bury, mergeForSync, canon, haystack,
   };
 });

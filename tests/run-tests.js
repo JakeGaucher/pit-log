@@ -245,6 +245,16 @@ test('merge: commutative, idempotent, inputs untouched', () => {
   assert.deepStrictEqual([a, b], [a0, b0]);
   assert.deepStrictEqual(ab.services.map(s => s.id), ['s1', 's9']);
 });
+test('merge result does not depend on field order (Firestore re-orders fields)', () => {
+  const a = mk({ services: [{ id: 's', updatedAt: 'T', a: 1, b: 2 }] }), b = mk({ services: [{ b: 3, a: 1, updatedAt: 'T', id: 's' }] });
+  assert.strictEqual(C.canon(C.mergeForSync(a, b).services), C.canon(C.mergeForSync(b, a).services));
+  assert.strictEqual(C.canon({ a: 1, b: { d: 1, c: [2] } }), C.canon({ b: { c: [2], d: 1 }, a: 1 }));
+});
+test('backup files never carry the signed-in account', () => {
+  const d = mk({ settings: { deviceId: 'x', lastUid: 'U1', account: { uid: 'U1', email: 'me@example.com' } } });
+  assert.ok(!/U1|example/.test(JSON.stringify(C.exportPayload(d, NOW))));
+  assert.strictEqual(d.settings.account.uid, 'U1');
+});
 test('bury: one tombstone per record, keeps latest time', () => {
   const d = mk({});
   C.bury(d, 'services', 's1', '2026-01-01'); C.bury(d, 'services', 's1', '2026-02-01'); C.bury(d, 'services', 's1', '2025-12-01');

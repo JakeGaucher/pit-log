@@ -338,7 +338,7 @@ mark { background: rgba(246,196,49,.35); color: inherit; border-radius: 3px; pad
 .field > label, .label { font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
-input[type=text], input[type=number], input[type=date], input[type=search], select, textarea {
+input[type=email], input[type=password], input[type=text], input[type=number], input[type=date], input[type=search], select, textarea {
   width: 100%; font-size: 16px;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
   padding: 11px 12px; outline: none; appearance: none; -webkit-appearance: none;
@@ -616,3 +616,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--yellow); }
   .stat { padding: 9px 8px; }
   .tab { font-size: 9px; }
 }
+
+/* =================== v0.4 account (R-07) =================== */
+.acct-btn { flex-direction: column; gap: 2px; align-items: flex-start; text-transform: none; letter-spacing: 0; font-style: normal; text-align: left; }
+.acct-btn span { overflow-wrap: anywhere; }
+.acct-btn small { color: var(--muted); font-weight: 600; }
+.auth-links { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; }
+.auth-links .linkish { font-size: 14px; min-height: 40px; }
+#au-msg:empty, #da-msg:empty { display: none; }

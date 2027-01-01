@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '0.3.0';
+  const APP_VERSION = '0.4.0';
   const C = window.PitCore;
   const UI_KEY = 'pitlog.ui';
 
@@ -70,7 +70,7 @@
   const recKey = r => { const { updatedAt, ...rest } = r; return JSON.stringify(rest); };
   function takeSnapshot() {
     snap = {};
-    for (const c of C.COLLECTIONS) snap[c] = new Map(db[c].map(r => [r.id, recKey(r)]));
+    for (const c of C.COLLECTIONS) snap[c] = new Map(db[c].map(r => [r.id, { k: recKey(r), at: r.updatedAt || '' }]));
   }
   function stampChanges() {
     const now = new Date().toISOString();
@@ -78,10 +78,12 @@
       const prev = snap[c], next = new Map();
       for (const r of db[c]) {
         const k = recKey(r);
-        if (prev.get(r.id) !== k) r.updatedAt = now;
-        next.set(r.id, k);
+        const was = prev.get(r.id);
+        // Always move forward, even if the last edit came from a phone whose clock runs fast.
+        if (!was || was.k !== k) r.updatedAt = was && was.at >= now ? new Date(Date.parse(was.at) + 1).toISOString() : now;
+        next.set(r.id, { k, at: r.updatedAt || '' });
       }
-      for (const id of prev.keys()) if (!next.has(id)) C.bury(db, c, id, now);
+      for (const [id, was] of prev) if (!next.has(id)) C.bury(db, c, id, was.at > now ? was.at : now);
       snap[c] = next;
     }
   }
@@ -89,6 +91,10 @@
   function save() {
     if (loadError) { toast('Not saved — stored data could not be read'); return; }
     stampChanges();
+    writeStore();
+    scheduleSync(4000);
+  }
+  function writeStore() {
     searchCache.clear();
     const json = JSON.stringify(db);
     try { localStorage.setItem(C.KEY_V3, json); return; } catch (e) { /* likely quota: free rollback copies below */ }
@@ -990,6 +996,7 @@
     const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
     const last = db.settings.lastBackupAt;
     openSheet('Setup', `
+      ${accountGroup()}
       <div class="settings-group">
         <div class="label" style="margin-bottom:8px">Backup</div>
         ${sizeWarn}
@@ -1012,6 +1019,165 @@
       </button>`, '');
   }
 
+  // ---------- account + sync (R-07) ----------
+  const acct = () => db.settings.account || null;
+  const linked = () => !!(acct() && acct().linked);
+  const cloudOn = () => !!(window.PitSync && PitSync.status().configured);
+  let syncing = false, syncAgain = false, syncError = null, syncT = null, lastSyncStats = null;
+  const setAccount = a => { db.settings = { ...db.settings, account: a, ...(a ? { lastUid: a.uid } : {}) }; };
+
+  function syncLine() {
+    if (syncing) return 'Syncing…';
+    if (syncError) return syncError;
+    const at = acct() && acct().lastSyncAt;
+    return at ? `Synced ${new Date(at).toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Not synced yet';
+  }
+  function accountGroup() {
+    if (!cloudOn()) return '';
+    const a = acct();
+    return `<div class="settings-group">
+      <div class="label" style="margin-bottom:8px">Account</div>
+      ${a ? `<button class="btn ghost block acct-btn" data-action="account"><span>${esc(a.email)}</span><small id="sync-line">${a.linked ? esc(syncLine()) : 'Sync is not on yet'}</small></button>`
+          : `<button class="btn block" data-action="sign-in">Sign in or create account</button>
+             <p class="hint">Optional. Keeps a copy of your garage in the cloud and syncs it between your devices. Without it, everything stays on this phone.</p>`}
+    </div>`;
+  }
+
+  function signInSheet(mode = 'in', email = '') {
+    const up = mode === 'up';
+    openSheet(up ? 'Create account' : 'Sign in', `<form id="auth-form" data-mode="${mode}">
+      <div class="field"><label for="au-email">Email</label><input type="email" id="au-email" name="email" autocomplete="username" inputmode="email" autocapitalize="off" spellcheck="false" value="${esc(email)}" required></div>
+      <div class="field"><label for="au-pass">Password</label><input type="password" id="au-pass" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" ${up ? 'minlength="8"' : ''} required>
+        ${up ? '<span class="hint">At least 8 characters.</span>' : ''}</div>
+      <p class="hint warn" id="au-msg" role="alert"></p>
+      <button type="submit" class="btn primary block" id="au-go">${up ? 'Create account' : 'Sign in'}</button>
+      <div class="auth-links">
+        <button type="button" class="linkish" data-action="auth-mode" data-mode="${up ? 'in' : 'up'}">${up ? 'I already have an account' : 'Create an account'}</button>
+        ${up ? '' : '<button type="button" class="linkish" data-action="auth-reset">Forgot password</button>'}
+      </div></form>`, '');
+  }
+  async function submitAuth(form) {
+    const email = $('#au-email').value.trim(), pass = $('#au-pass').value, go = $('#au-go');
+    if (go.disabled) return;
+    go.disabled = true; $('#au-msg').textContent = '';
+    try {
+      const u = await (form.dataset.mode === 'up' ? PitSync.signUp(email, pass) : PitSync.signIn(email, pass));
+      await linkAccount(u);
+    } catch (e) { if (form.isConnected) { $('#au-msg').textContent = PitSync.explain(e); go.disabled = false; } else toast(PitSync.explain(e)); }
+  }
+  async function resetPass() {
+    const email = $('#au-email').value.trim(), msg = $('#au-msg');
+    if (!email) { msg.textContent = 'Type your email first.'; return; }
+    try { await PitSync.resetPassword(email); msg.textContent = 'If that email has an account, a reset link is on its way. Check spam too.'; }
+    catch (e) { msg.textContent = PitSync.explain(e); }
+  }
+
+  /** After sign-in: look at the cloud copy, and ask before the first merge. */
+  let cloudPeek = null;
+  async function linkAccount(u) {
+    const sameAsLast = db.settings.lastUid === u.uid, otherOwner = db.settings.lastUid && !sameAsLast;
+    const prevUid = db.settings.lastUid || null;
+    db.settings = { ...db.settings, account: { uid: u.uid, email: u.email, linked: false } };
+    writeStore();
+    const localCount = db.vehicles.length + db.services.length;
+    if (sameAsLast || !localCount) return turnOnSync();
+    cloudPeek = await PitSync.pull(u.uid, null);
+    const n = d => `${d.vehicles.length} vehicles · ${d.services.length} entries`;
+    const cloudHas = cloudPeek.vehicles.length + cloudPeek.services.length > 0;
+    const both = C.mergeForSync(db, cloudPeek);
+    openSheet('Turn on sync', `<div id="link-sheet">
+      <div class="card" style="padding:4px 14px;margin-bottom:14px">
+        <div class="detail-row"><span class="l">On this phone</span><span class="v">${n(db)}</span></div>
+        <div class="detail-row"><span class="l">In your account</span><span class="v">${cloudHas ? n(cloudPeek) : 'Empty'}</span></div>
+        ${cloudHas ? `<div class="detail-row"><span class="l">After combining</span><span class="v">${n(both)}</span></div>` : ''}
+      </div>
+      ${otherOwner && prevUid ? '<p class="hint warn"><b>This phone last synced with a different account.</b> Combining copies its garage into this one.</p>' : ''}
+      ${cloudHas ? '<p>If you typed the same vehicle in on two phones, combining shows it twice. Use the cloud copy instead if this phone has nothing new.</p>' : '<p>This uploads your garage. Nothing on this phone changes.</p>'}
+      <button class="btn ghost block" data-action="export">${ICON.save} Back up first</button>
+      ${cloudHas ? '<button class="btn danger block" style="margin-top:8px" data-action="link-cloud">Use the cloud copy only</button>' : ''}</div>`,
+      `<button class="btn ghost" data-action="sign-out-now">Cancel</button><button class="btn primary" data-action="link-merge">${cloudHas ? 'Combine' : 'Upload'}</button>`);
+  }
+  async function turnOnSync() {
+    cloudPeek = null;
+    const a = acct();
+    if (!a) return;
+    setAccount({ uid: a.uid, email: a.email, linked: true });
+    writeStore(); closeSheet(); render();
+    await runSync();
+    toast(syncError || 'Sync is on');
+  }
+
+  function scheduleSync(ms) {
+    if (!linked() || !cloudOn()) return;
+    clearTimeout(syncT); syncT = setTimeout(runSync, ms);
+  }
+  function refreshSyncLine() { const el = $('#sync-line'); if (el && acct()) el.textContent = syncLine(); }
+
+  async function runSync() {
+    clearTimeout(syncT); syncT = null;
+    if (!linked() || !cloudOn() || loadError) return;
+    if (syncing) { syncAgain = true; return; }
+    const a = acct(), startedAt = new Date().toISOString();
+    syncing = true; syncError = null; refreshSyncLine();
+    try {
+      const u = await PitSync.currentUser();
+      if (!u || u.uid !== a.uid) { syncError = 'Signed out. Sign in again to sync.'; return; }
+      const res = await PitSync.sync(a.uid, JSON.parse(JSON.stringify(db)), { cursor: a.cursor || null, since: a.lastSyncAt || null });
+      if (!acct() || acct().uid !== a.uid) return; // signed out meanwhile
+      // Edits made while we were waiting are still in db: merge again rather than overwrite.
+      const before = C.canon(C.COLLECTIONS.map(c => db[c]));
+      db = C.mergeForSync(db, res.merged);
+      setAccount({ ...acct(), cursor: res.cursor, lastSyncAt: startedAt });
+      takeSnapshot(); writeStore();
+      lastSyncStats = { reads: res.reads, writes: res.writes };
+      if (C.canon(C.COLLECTIONS.map(c => db[c])) !== before) render();
+    } catch (e) { console.warn('sync failed', e); syncError = PitSync.explain(e); }
+    finally {
+      syncing = false; refreshSyncLine();
+      if (syncAgain) { syncAgain = false; scheduleSync(1000); }
+    }
+  }
+
+  function accountSheet() {
+    const a = acct(); if (!a) return signInSheet();
+    openSheet('Account', `
+      <div class="card" style="padding:4px 14px;margin-bottom:14px">
+        <div class="detail-row"><span class="l">Signed in as</span><span class="v" style="overflow-wrap:anywhere">${esc(a.email)}</span></div>
+        <div class="detail-row"><span class="l">Sync</span><span class="v" id="sync-line">${a.linked ? esc(syncLine()) : 'Not on yet'}</span></div>
+      </div>
+      <button class="btn block" data-action="${a.linked ? 'sync-now' : 'link-resume'}">${a.linked ? 'Sync now' : 'Turn on sync'}</button>
+      <button class="btn ghost block" style="margin-top:8px" data-action="sign-in">Sign in again</button>
+      <button class="btn ghost block" style="margin-top:8px" data-action="sign-out">Sign out</button>
+      <p class="hint">Syncs when you open the app and after each change. Signing out leaves your garage on this phone.</p>
+      <div class="label" style="margin:18px 0 8px">Danger zone</div>
+      <button class="btn danger block" data-action="delete-account">Delete account and cloud data</button>`, '');
+  }
+  async function signOutNow(keepLast = true) {
+    clearTimeout(syncT);
+    const { lastUid, ...rest } = db.settings;
+    db.settings = { ...rest, account: null, ...(keepLast && lastUid ? { lastUid } : {}) };
+    syncError = null; cloudPeek = null;
+    writeStore(); closeSheet(); render();
+    try { await PitSync.signOut(); } catch (e) { console.warn('sign-out', e); }
+  }
+  function deleteAccountSheet() {
+    openSheet('Delete account', `<form id="delete-form">
+      <p>This permanently deletes your account and the cloud copy of your garage. The copy on this phone stays.</p>
+      <input type="email" autocomplete="username" value="${esc(acct().email)}" hidden>
+      <div class="field"><label for="da-pass">Password</label><input type="password" id="da-pass" autocomplete="current-password" required></div>
+      <p class="hint warn" id="da-msg" role="alert"></p>
+      <button type="submit" class="btn danger block" id="da-go">Delete account and cloud data</button></form>`, '');
+  }
+  async function submitDelete() {
+    const go = $('#da-go'); if (go.disabled) return; go.disabled = true; clearTimeout(syncT);
+    if (syncing) { $('#da-msg').textContent = 'Sync is running. Try again in a moment.'; go.disabled = false; return; }
+    syncing = true; // no sync may re-upload while we delete
+    try { await PitSync.deleteAccount($('#da-pass').value); }
+    catch (e) { syncing = false; const m = $('#da-msg'); if (m) { m.textContent = PitSync.explain(e); go.disabled = false; } return; }
+    syncing = false;
+    await signOutNow(false); toast('Account and cloud data deleted');
+  }
+
   function devPanel() {
     const gates = db.settings.proGates || {};
     openSheet('Dev panel', `
@@ -1030,7 +1196,7 @@
         <p class="hint">Drives the oil sticker, "days ago" and default dates. Not saved; reloading the app clears it.</p>
       </div>
       <div class="settings-group">
-        <div class="label" style="margin-bottom:8px">Account (R-04 preview)</div>
+        <div class="label" style="margin-bottom:8px">Sync details</div>
         ${accountPreview()}
       </div>
       <div class="settings-group">
@@ -1050,10 +1216,10 @@
     const st = window.PitSync ? PitSync.status() : { configured: false, sdk: '?' };
     return `<div class="card" style="padding:4px 14px">
       <div class="detail-row"><span class="l">Cloud</span><span class="v">${st.configured ? `Firebase · ${esc(st.projectId)}` : 'Not configured (offline only)'}</span></div>
-      <div class="detail-row"><span class="l">Sign-in</span><span class="v">Not switched on in v${APP_VERSION}</span></div>
+      <div class="detail-row"><span class="l">Last sync</span><span class="v">${lastSyncStats ? `${lastSyncStats.reads} read · ${lastSyncStats.writes} written` : '—'}</span></div>
       <div class="detail-row"><span class="l">Device ID</span><span class="v mono">${esc(db.settings.deviceId || '—')}</span></div>
       <div class="detail-row"><span class="l">Delete markers</span><span class="v">${(db.tombstones || []).length}</span></div>
-    </div><p class="hint">Data is sync-ready: every change is stamped and deletes are recorded. Firebase SDK ${esc(st.sdk)} loads only once <b>firebase-config.js</b> has a project.</p>`;
+    </div><p class="hint">Firebase SDK ${esc(st.sdk)} loads only when <b>firebase-config.js</b> has a project.</p>`;
   }
 
   function seedSample() {
@@ -1178,6 +1344,19 @@
       case 'sheet-bg': if (e.target === a) closeSheet(); break;
       case 'close-sheet': closeSheet(); break;
       case 'settings': settingsSheet(); break;
+      case 'sign-in': signInSheet('in', acct() ? acct().email : ''); break;
+      case 'auth-mode': signInSheet(a.dataset.mode, $('#au-email').value.trim()); break;
+      case 'auth-reset': resetPass(); break;
+      case 'account': accountSheet(); break;
+      case 'sync-now': runSync(); break;
+      case 'link-resume': linkAccount({ uid: acct().uid, email: acct().email }).catch(e => toast(PitSync.explain(e))); break;
+      case 'link-merge': turnOnSync(); break;
+      case 'link-cloud':
+        if (confirm('Replace the garage on this phone with the cloud copy?')) { db = { ...C.blank(), settings: db.settings }; takeSnapshot(); turnOnSync(); }
+        break;
+      case 'sign-out-now': signOutNow(); break;
+      case 'sign-out': if (confirm('Sign out? Your garage stays on this phone but stops syncing.')) signOutNow().then(() => toast('Signed out')); break;
+      case 'delete-account': deleteAccountSheet(); break;
       case 'add-vehicle': vehicleForm(); break;
       case 'edit-vehicle': vehicleForm(vehicle(vid)); break;
       case 'save-vehicle': saveVehicle(vid); break;
@@ -1228,17 +1407,21 @@
       case 'import': $('#import-file').click(); break;
       case 'import-merge': {
         const { data, added } = C.mergeData(db, pendingImport);
-        db = data; pendingImport = null; takeSnapshot(); save(); closeSheet(); render();
+        db = data; pendingImport = null; if (!linked()) takeSnapshot(); save(); closeSheet(); render();
         toast(`Merged: +${added.vehicles} vehicles, +${added.services} entries`); break;
       }
       case 'import-replace':
         if (confirm('Replace everything on this phone with the backup?')) {
-          db = C.replaceData(db, pendingImport); pendingImport = null; takeSnapshot(); save(); closeSheet(); render(); toast('Backup restored');
+          const old = db;
+          db = C.replaceData(db, pendingImport); pendingImport = null;
+          // Signed in: treat the restore as edits and deletes, so the cloud and other phones end up matching it too.
+          if (linked()) for (const t of old.tombstones) C.bury(db, t.collection, t.id, t.deletedAt); else takeSnapshot();
+          save(); closeSheet(); render(); toast('Backup restored');
         }
         break;
       case 'wipe':
-        if (confirm('Erase ALL vehicles and service history from this phone?') && confirm('Really? Back up first if unsure.')) {
-          db = { ...C.blank(), settings: db.settings }; takeSnapshot(); save(); closeSheet(); render(); toast('All data erased');
+        if (confirm('Erase ALL vehicles and service history from this phone?' + (acct() ? ' You will be signed out; the cloud copy stays in your account.' : '')) && confirm('Really? Back up first if unsure.')) {
+          if (acct()) signOutNow(); db = { ...C.blank(), settings: db.settings }; takeSnapshot(); save(); closeSheet(); render(); toast('All data erased');
         }
         break;
       case 'version-tap':
@@ -1252,6 +1435,11 @@
       case 'dv-unseed': unseedSample(); break;
       case 'apply-update': if (waitingSW) waitingSW.postMessage({ type: 'SKIP_WAITING' }); else location.reload(); break;
     }
+  });
+  document.addEventListener('submit', e => {
+    e.preventDefault();
+    if (e.target.id === 'auth-form') submitAuth(e.target);
+    if (e.target.id === 'delete-form') submitDelete();
   });
   let searchT;
   document.addEventListener('input', e => {
@@ -1267,5 +1455,12 @@
 
   // ---------- boot ----------
   render();
+  // Sync on open, when coming back to the app, and when the connection returns.
+  scheduleSync(300);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') scheduleSync(500);
+    else if (linked() && syncT) runSync(); // leaving: send a pending change now
+  });
+  window.addEventListener('online', () => scheduleSync(500));
   window.__pitlog = { get db() { return db; }, version: APP_VERSION, setToday: d => { fakeToday = d; render(); } };
 })();
