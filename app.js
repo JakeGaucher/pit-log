@@ -2,7 +2,7 @@
 (() => {
   'use strict';
 
-  const APP_VERSION = '0.2.0';
+  const APP_VERSION = '0.3.0';
   const C = window.PitCore;
   const UI_KEY = 'pitlog.ui';
 
@@ -48,12 +48,13 @@
   let loadError = null;
   function load() {
     try {
-      const v2 = localStorage.getItem(C.KEY_V2);
-      if (v2) return C.migrate(JSON.parse(v2));
-      const v1 = localStorage.getItem(C.KEY_V1);
-      if (v1) {
-        const d = C.migrate(JSON.parse(v1));
-        localStorage.setItem(C.KEY_V2, JSON.stringify(d)); // v1 key is left untouched as a rollback copy
+      const v3 = localStorage.getItem(C.KEY_V3);
+      if (v3) return C.migrate(JSON.parse(v3));
+      // First launch of v0.3: migrate the newest older copy. Older keys are never written again (rollback copies).
+      const old = localStorage.getItem(C.KEY_V2) || localStorage.getItem(C.KEY_V1);
+      if (old) {
+        const d = C.migrate(JSON.parse(old));
+        localStorage.setItem(C.KEY_V3, JSON.stringify(d));
         return d;
       }
       return C.blank();
@@ -63,16 +64,52 @@
       return C.blank();
     }
   }
+  // Sync groundwork (R-04): every save stamps changed records with updatedAt and records deletes as tombstones,
+  // by comparing against the last saved copy, so no edit path can forget to do it.
+  let snap = null;
+  const recKey = r => { const { updatedAt, ...rest } = r; return JSON.stringify(rest); };
+  function takeSnapshot() {
+    snap = {};
+    for (const c of C.COLLECTIONS) snap[c] = new Map(db[c].map(r => [r.id, recKey(r)]));
+  }
+  function stampChanges() {
+    const now = new Date().toISOString();
+    for (const c of C.COLLECTIONS) {
+      const prev = snap[c], next = new Map();
+      for (const r of db[c]) {
+        const k = recKey(r);
+        if (prev.get(r.id) !== k) r.updatedAt = now;
+        next.set(r.id, k);
+      }
+      for (const id of prev.keys()) if (!next.has(id)) C.bury(db, c, id, now);
+      snap[c] = next;
+    }
+  }
+  const searchCache = new Map();
   function save() {
     if (loadError) { toast('Not saved — stored data could not be read'); return; }
-    try { localStorage.setItem(C.KEY_V2, JSON.stringify(db)); }
-    catch (e) { toast('Could not save — storage full?'); }
+    stampChanges();
+    searchCache.clear();
+    const json = JSON.stringify(db);
+    try { localStorage.setItem(C.KEY_V3, json); return; } catch (e) { /* likely quota: free rollback copies below */ }
+    // Storage full: drop the pre-upgrade rollback copies (oldest first), then retry.
+    for (const k of [C.KEY_V1, C.KEY_V2]) {
+      if (localStorage.getItem(k) == null) continue;
+      localStorage.removeItem(k);
+      try { localStorage.setItem(C.KEY_V3, json); storageNotice = 'Saved. Storage was full, so the old pre-update copy was removed.'; return; } catch (e) {}
+    }
+    storageNotice = 'Could not save: phone storage for this app is full. Back up now.';
   }
+  let storageNotice = null; // shown instead of the next routine toast
+  // Everything Pit Log keeps in localStorage (current data, rollback copies, model-lookup cache).
+  const storedBytes = () => { let n = 0; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith('pitlog')) n += (localStorage.getItem(k) || '').length * 2; } return n; };
 
   let db = load();
+  takeSnapshot();
   let ui = Object.assign({ view: 'home', garageId: null, q: '', fVehicle: 'all', fType: 'all', vTab: 'build', mMode: 'month' },
     (() => { try { return JSON.parse(localStorage.getItem(UI_KEY)) || {}; } catch { return {}; } })());
   ui.q = '';
+  let logLimit = 100, histLimit = 30; // R-02: long lists render in pages
   const saveUI = () => { try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch {} };
 
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -259,8 +296,8 @@
           <div><h2 class="racing">${esc(v.nickname || v.model)}</h2><div class="ymm">${esc(vYMM(v))}</div>
           <div class="details-link">Build sheet &amp; details ${ICON.chev}</div></div>
         </button>
-        <button class="btn sm ghost edit" data-action="edit-vehicle" data-vehicle="${v.id}">${ICON.edit} Edit</button>
       </div>
+      <button class="icon-btn hero-edit" data-action="edit-vehicle" data-vehicle="${v.id}" aria-label="Edit vehicle">${ICON.edit}</button>
       <div class="stats">
         <button class="stat tap" data-action="update-odo" data-vehicle="${v.id}"><div class="v">${fmtNum(currentOdo(v))}</div><div class="l">Odo ${v.unit} ${ICON.edit}</div></button>
         <div class="stat"><div class="v">${list.length}</div><div class="l">Services</div></div>
@@ -273,7 +310,7 @@
     html += `<div class="section-head"><h2 class="racing">Service history</h2><div class="rule"></div>
       <button class="btn sm primary" data-action="add-service" data-vehicle="${v.id}">${ICON.plus} Log</button></div>`;
     html += list.length
-      ? `<div class="list">${groupByMonth(list, s => entryHTML(s, { hideVehicle: true }))}</div>`
+      ? `<div class="list">${groupByMonth(list.slice(0, histLimit), s => entryHTML(s, { hideVehicle: true }))}</div>${moreButton(list.length - histLimit, 'hist-more')}`
       : `<p class="muted" style="margin:4px">Nothing logged for this vehicle yet.</p>`;
     return html;
   }
@@ -308,7 +345,6 @@
   function buildRowHTML(r) {
     const v = vehicle(r.vehicleId) || { unit: 'km' };
     const src = r.sourceServiceId && db.services.find(s => s.id === r.sourceServiceId);
-    const installed = [r.installedDate ? shortDate(r.installedDate) : null, r.installedOdo != null && r.installedOdo !== '' ? `${fmtNum(r.installedOdo)} ${v.unit}` : null].filter(Boolean).join(' @ ');
     return `<button class="build-row ${r.removedDate ? 'removed' : ''}" data-action="edit-build" data-id="${r.id}">
       <div class="b-main">
         <div class="b-name">${esc(r.name || r.partNo || 'Unnamed part')}</div>
@@ -317,7 +353,7 @@
       </div>
       <div class="b-meta">
         ${r.removedDate ? `<div>Off ${shortDate(r.removedDate)}</div>` : ''}
-        <div>${installed ? 'On ' + installed : 'Came with it'}</div>
+        ${r.installedDate || (r.installedOdo != null && r.installedOdo !== '') ? `<div>On ${r.installedDate ? shortDate(r.installedDate) : '—'}</div>${r.installedOdo != null && r.installedOdo !== '' ? `<div>${fmtNum(r.installedOdo)} ${v.unit}</div>` : ''}` : '<div>Came with it</div>'}
         ${src ? `<div class="b-link">from log</div>` : ''}
       </div></button>`;
   }
@@ -381,8 +417,8 @@
         The <b>${first}</b> limit comes first.</div>`;
     }
     let html = `<div class="stats" style="margin-top:14px">
-        <div class="stat"><div class="v">${avg ? fmtNum(avg * 30.44) : '—'}</div><div class="l">${v.unit} / month avg</div></div>
-        <div class="stat"><div class="v">${fmtNum(thisYear)}</div><div class="l">${v.unit} in ${t.slice(0, 4)}</div></div>
+        <div class="stat"><div class="v">${avg ? fmtNum(avg * 30.44) : '—'}</div><div class="l">${v.unit}/mo avg</div></div>
+        <div class="stat"><div class="v">${fmtNum(thisYear)}</div><div class="l">${v.unit} ${t.slice(0, 4)}</div></div>
         <div class="stat"><div class="v">${readings.length}</div><div class="l">Readings</div></div>
       </div>${est}
       <div class="section-head"><h2 class="racing">Distance</h2><div class="rule"></div>
@@ -433,8 +469,6 @@
       <div class="chart-tip" id="chart-tip">Tap a bar for its distance</div>
       <svg viewBox="0 0 ${W} ${H}" class="mchart" role="img" aria-label="Distance per ${mode}">
         <line class="axis" x1="0" x2="${W}" y1="${H - padB}" y2="${H - padB}"/>
-        <line class="grid" x1="0" x2="${W}" y1="${y(nice / 2)}" y2="${y(nice / 2)}"/>
-        <text class="yl" x="${W}" y="${y(nice / 2) - 4}">${fmtNum(nice / 2)}</text>
         ${bars}
       </svg>
       <div class="hint" style="margin-top:4px">Spread evenly between readings: more readings make this more accurate.</div></div>`;
@@ -461,12 +495,14 @@
     return html;
   }
   function logResults() {
-    const list = C.filterServices(db, { q: ui.q, vehicle: ui.fVehicle, type: ui.fType }, typeLabel);
+    const list = C.filterServices(db, { q: ui.q, vehicle: ui.fVehicle, type: ui.fType }, typeLabel, searchCache);
     const q = ui.q.trim();
     return `<div class="result-count">${list.length} ${list.length === 1 ? 'entry' : 'entries'}</div>` +
-      (list.length ? `<div class="list">${groupByMonth(list, s => entryHTML(s, { highlight: q }))}</div>`
+      (list.length ? `<div class="list">${groupByMonth(list.slice(0, logLimit), s => entryHTML(s, { highlight: q }))}</div>${moreButton(list.length - logLimit, 'log-more')}`
                    : `<p class="muted" style="margin:4px">No matches.</p>`);
   }
+  const moreButton = (n, action) => n > 0
+    ? `<button class="btn ghost block more-btn" data-action="${action}">Show ${Math.min(n, action === 'log-more' ? 100 : 30)} more <span class="muted">· ${n} left</span></button>` : '';
   function groupByMonth(list, fn) {
     let out = '', cur = '';
     for (const s of list) {
@@ -491,13 +527,15 @@
       (p.partNo && p.name ? ` <span class="muted">${hl(p.partNo, opts.highlight)}</span>` : '') +
       (p.showOnBuild ? ' <span class="build-dot" title="On build sheet"></span>' : '')).join(' · ');
     const title = entryTitle(s);
+    // Don't repeat a lone part that already names the entry (F-01 titles)
+    const partsShown = parts.length === 1 && !parts[0].partNo && !s.title && title === (parts[0].name || '').trim() ? '' : partsTxt;
     const typeNote = title !== typeLabel(s.type) ? `${esc(typeLabel(s.type))} · ` : '';
     return `<button class="entry" data-action="view-service" data-id="${s.id}" style="--c:${v.color}">
       <div class="date"><div class="d num">${d ? pad2(d.getDate()) : '--'}</div><div class="m">${d ? MONTHS[d.getMonth()] : ''}</div></div>
       <div>
         <div class="title">${hl(title, opts.highlight)}</div>
         <div class="info">${typeNote}${opts.hideVehicle ? '' : esc(vName(v)) + ' · '}${esc(s.shop || 'DIY')}${s.cost ? ' · ' + fmtMoney(s.cost) : ''}</div>
-        ${partsTxt ? `<div class="parts">${partsTxt}</div>` : ''}
+        ${partsShown ? `<div class="parts">${partsShown}</div>` : ''}
       </div>
       <div class="odo">${fmtNum(s.odometer)}<br><span style="font-size:10px">${v.unit}</span></div>
     </button>`;
@@ -773,7 +811,7 @@
     const body = `
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px">
         <div class="roundel" style="--c:${v.color}">${esc(v.number)}</div>
-        <div><div class="racing" style="font-size:17px">${esc(entryTitle(s))}</div><div class="muted" style="font-size:13px">${esc(typeLabel(s.type))} · ${esc(vName(v))}</div></div>
+        <div><div class="racing" style="font-size:17px">${esc(entryTitle(s))}</div><div class="muted" style="font-size:13px">${entryTitle(s) !== typeLabel(s.type) ? esc(typeLabel(s.type)) + ' · ' : ''}${esc(vName(v))}</div></div>
       </div>
       <div class="card" style="padding:4px 14px;margin-bottom:14px">
         <div class="detail-row"><span class="l">Date</span><span class="v">${fmtDate(s.date)}</span></div>
@@ -946,12 +984,15 @@
   // ---------- settings / backup (F-03, F-05, F-06) ----------
   let versionTaps = 0, versionTapT;
   function settingsSheet() {
-    const size = new Blob([localStorage.getItem(C.KEY_V2) || '']).size;
+    const size = storedBytes();
+    const sizeWarn = size > 4e6 ? `<p class="hint warn" style="margin-top:0"><b>Storage almost full (${(size / 1e6).toFixed(1)} MB of about 5 MB).</b> Back up now; new entries may fail to save.</p>`
+      : size > 2e6 ? `<p class="hint warn" style="margin-top:0">Using ${(size / 1e6).toFixed(1)} MB of about 5 MB of phone storage for this app. Keep backups current.</p>` : '';
     const standalone = window.navigator.standalone || matchMedia('(display-mode: standalone)').matches;
     const last = db.settings.lastBackupAt;
     openSheet('Setup', `
       <div class="settings-group">
         <div class="label" style="margin-bottom:8px">Backup</div>
+        ${sizeWarn}
         <button class="btn block" data-action="export">${ICON.save} Back up now</button>
         <button class="btn ghost block" data-action="import">Restore from backup…</button>
         <p class="hint">${last ? `Last backup ${ago(last)} (${fmtDate(last.slice(0, 10))}).` : 'Never backed up.'}
@@ -989,6 +1030,10 @@
         <p class="hint">Drives the oil sticker, "days ago" and default dates. Not saved; reloading the app clears it.</p>
       </div>
       <div class="settings-group">
+        <div class="label" style="margin-bottom:8px">Account (R-04 preview)</div>
+        ${accountPreview()}
+      </div>
+      <div class="settings-group">
         <div class="label" style="margin-bottom:8px">Sample data</div>
         <button class="btn block" data-action="dv-seed">Add sample vehicles</button>
         <button class="btn ghost block" data-action="dv-unseed">Remove sample vehicles</button>
@@ -999,6 +1044,16 @@
         save(); render();
       });
     });
+  }
+
+  function accountPreview() {
+    const st = window.PitSync ? PitSync.status() : { configured: false, sdk: '?' };
+    return `<div class="card" style="padding:4px 14px">
+      <div class="detail-row"><span class="l">Cloud</span><span class="v">${st.configured ? `Firebase · ${esc(st.projectId)}` : 'Not configured (offline only)'}</span></div>
+      <div class="detail-row"><span class="l">Sign-in</span><span class="v">Not switched on in v${APP_VERSION}</span></div>
+      <div class="detail-row"><span class="l">Device ID</span><span class="v mono">${esc(db.settings.deviceId || '—')}</span></div>
+      <div class="detail-row"><span class="l">Delete markers</span><span class="v">${(db.tombstones || []).length}</span></div>
+    </div><p class="hint">Data is sync-ready: every change is stamped and deletes are recorded. Firebase SDK ${esc(st.sdk)} loads only once <b>firebase-config.js</b> has a project.</p>`;
   }
 
   function seedSample() {
@@ -1103,6 +1158,7 @@
   // ---------- toast ----------
   let toastT;
   function toast(msg) {
+    if (storageNotice) { msg = storageNotice; storageNotice = null; }
     $$('.toast').forEach(t => t.remove());
     const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
     document.body.appendChild(t);
@@ -1112,7 +1168,7 @@
   // ---------- events ----------
   document.addEventListener('click', e => {
     const nav = e.target.closest('[data-nav]');
-    if (nav) { ui.view = nav.dataset.nav; closeSheet(); render(); window.scrollTo(0, 0); return; }
+    if (nav) { ui.view = nav.dataset.nav; logLimit = 100; histLimit = 30; closeSheet(); render(); window.scrollTo(0, 0); return; }
     const bar = e.target.closest('.mchart .bar');
     if (bar) { $$('.mchart .bar').forEach(b => b.classList.toggle('on', b === bar)); $('#chart-tip').textContent = bar.dataset.tip; return; }
     const a = e.target.closest('[data-action]');
@@ -1134,7 +1190,7 @@
         }
         break;
       }
-      case 'garage-tab': ui.garageId = vid; render(); break;
+      case 'garage-tab': ui.garageId = vid; histLimit = 30; render(); break;
       case 'open-garage': ui.garageId = vid; ui.view = 'garage'; render(); window.scrollTo(0, 0); break;
       case 'open-vehicle': ui.garageId = vid; ui.view = 'vehicle'; render(); window.scrollTo(0, 0); break;
       case 'vtab': ui.vTab = a.dataset.tab; render(); break;
@@ -1165,22 +1221,24 @@
       case 'ownership-pdf': ownershipForm(vid); break;
       case 'make-pdf': makePdf(vid); break;
       case 'pro-info': requirePro(a.dataset.feature); break;
-      case 'f-vehicle': ui.fVehicle = vid; render(); break;
+      case 'f-vehicle': ui.fVehicle = vid; logLimit = 100; render(); break;
+      case 'log-more': logLimit += 100; $('#log-results').innerHTML = logResults(); break;
+      case 'hist-more': histLimit += 30; render(); break;
       case 'export': exportData(); break;
       case 'import': $('#import-file').click(); break;
       case 'import-merge': {
         const { data, added } = C.mergeData(db, pendingImport);
-        db = data; pendingImport = null; save(); closeSheet(); render();
+        db = data; pendingImport = null; takeSnapshot(); save(); closeSheet(); render();
         toast(`Merged: +${added.vehicles} vehicles, +${added.services} entries`); break;
       }
       case 'import-replace':
         if (confirm('Replace everything on this phone with the backup?')) {
-          db = C.replaceData(db, pendingImport); pendingImport = null; save(); closeSheet(); render(); toast('Backup restored');
+          db = C.replaceData(db, pendingImport); pendingImport = null; takeSnapshot(); save(); closeSheet(); render(); toast('Backup restored');
         }
         break;
       case 'wipe':
         if (confirm('Erase ALL vehicles and service history from this phone?') && confirm('Really? Back up first if unsure.')) {
-          db = { ...C.blank(), settings: db.settings }; save(); closeSheet(); render(); toast('All data erased');
+          db = { ...C.blank(), settings: db.settings }; takeSnapshot(); save(); closeSheet(); render(); toast('All data erased');
         }
         break;
       case 'version-tap':
@@ -1195,11 +1253,15 @@
       case 'apply-update': if (waitingSW) waitingSW.postMessage({ type: 'SKIP_WAITING' }); else location.reload(); break;
     }
   });
+  let searchT;
   document.addEventListener('input', e => {
-    if (e.target.id === 'log-q') { ui.q = e.target.value; $('#log-results').innerHTML = logResults(); }
+    if (e.target.id === 'log-q') {
+      ui.q = e.target.value; logLimit = 100;
+      clearTimeout(searchT); searchT = setTimeout(() => { const el = $('#log-results'); if (el) el.innerHTML = logResults(); }, 120);
+    }
   });
   document.addEventListener('change', e => {
-    if (e.target.id === 'log-type') { ui.fType = e.target.value; $('#log-results').innerHTML = logResults(); saveUI(); }
+    if (e.target.id === 'log-type') { ui.fType = e.target.value; logLimit = 100; $('#log-results').innerHTML = logResults(); saveUI(); }
     if (e.target.id === 'import-file' && e.target.files[0]) { importData(e.target.files[0]); e.target.value = ''; }
   });
 

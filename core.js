@@ -6,9 +6,11 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const SCHEMA = 2;
-  const KEY_V1 = 'pitlog.data';   // written by v0.1 only; v0.2+ never writes it
-  const KEY_V2 = 'pitlog.v2';
+  const SCHEMA = 3;
+  const KEY_V1 = 'pitlog.data';   // written by v0.1 only
+  const KEY_V2 = 'pitlog.v2';     // written by v0.2 only
+  const KEY_V3 = 'pitlog.v3';     // v0.3+; older keys are read once and never written again
+  const COLLECTIONS = ['vehicles', 'services', 'buildSheet', 'odometerLogs'];
 
   class SchemaError extends Error {
     constructor(msg, code) { super(msg); this.name = 'SchemaError'; this.code = code; }
@@ -31,8 +33,10 @@
   const addDays = (s, n) => { const d = parseDate(s); d.setDate(d.getDate() + n); return isoDate(d); };
 
   // ---------- schema / migration (R-01) ----------
-  function blank() {
-    return { schemaVersion: SCHEMA, settings: { entitlement: 'free' }, vehicles: [], services: [], buildSheet: [], odometerLogs: [] };
+  const randomId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
+  function blank(opts = {}) {
+    return { schemaVersion: SCHEMA, settings: { entitlement: 'free', deviceId: (opts.newId || randomId)(), account: null },
+      vehicles: [], services: [], buildSheet: [], odometerLogs: [], tombstones: [] };
   }
 
   const isObj = x => x && typeof x === 'object' && !Array.isArray(x);
@@ -42,7 +46,7 @@
     const settings = isObj(d.settings) ? d.settings : {};
     return {
       ...d,
-      schemaVersion: 2,
+      schemaVersion: Math.max(2, Number(d.schemaVersion) || 1),
       settings: { ...settings, entitlement: settings.entitlement === 'pro' ? 'pro' : (settings.entitlement || 'free') },
       vehicles: (Array.isArray(d.vehicles) ? d.vehicles : []).map(v => ({ ...v, purchase: v.purchase === undefined ? null : v.purchase })),
       services: (Array.isArray(d.services) ? d.services : []).map(s => ({
@@ -55,8 +59,21 @@
     };
   }
 
-  /** Upgrade any known data shape to the current schema. Throws SchemaError on unusable or newer files. */
-  function migrate(data) {
+  // v2 → v3: sync groundwork. Every record gets updatedAt; deletes are recorded as tombstones;
+  // each install gets a deviceId. Additive only.
+  function step2to3(d, opts) {
+    const now = opts.now || new Date().toISOString();
+    const stamp = r => ({ ...r, updatedAt: r.updatedAt || r.createdAt || now });
+    const out = { ...d, schemaVersion: 3,
+      settings: { ...d.settings, deviceId: d.settings.deviceId || (opts.newId || randomId)(), account: d.settings.account === undefined ? null : d.settings.account },
+      tombstones: Array.isArray(d.tombstones) ? d.tombstones : [] };
+    for (const k of COLLECTIONS) out[k] = d[k].map(stamp);
+    return out;
+  }
+
+  /** Upgrade any known data shape to the current schema. Throws SchemaError on unusable or newer files.
+   *  opts.now / opts.newId make the output deterministic (tests); defaults are the clock and a random id. */
+  function migrate(data, opts = {}) {
     if (!isObj(data)) throw new SchemaError('Not a Pit Log backup (expected a JSON object).', 'invalid');
     if (!('vehicles' in data) && !('services' in data)) throw new SchemaError('Not a Pit Log backup (no vehicles or services).', 'invalid');
     let v = data.schemaVersion == null ? 1 : Number(data.schemaVersion);
@@ -64,8 +81,8 @@
     if (v > SCHEMA) throw new SchemaError(`This backup was made by a newer version of Pit Log (data v${v}; this app reads up to v${SCHEMA}). Update the app first.`, 'newer');
     let d = data;
     if (v === 1) { d = step1to2(d); v = 2; }
-    // future: if (v === 2) { d = step2to3(d); v = 3; }
-    if (v === 2 && d === data) d = step1to2(d); // v2 input: fill any missing defaults (no-op when complete)
+    if (v === 2) { d = step2to3(step1to2(d), opts); v = 3; }
+    else if (d === data) d = step2to3(step1to2(d), opts); // v3 input: fill any missing defaults (no-op when complete)
     return d;
   }
 
@@ -111,14 +128,17 @@
     return typeLabel(s.type);
   }
 
-  function filterServices(db, f, typeLabel) {
+  const haystack = (s, typeLabel) => [...(s.parts || []).flatMap(p => [p.name, p.partNo]), s.notes, s.shop, typeLabel(s.type), s.title]
+    .join(' ').toLowerCase();
+  /** cache (optional): a Map the caller clears whenever data changes; avoids rebuilding search text per keystroke. */
+  function filterServices(db, f, typeLabel, cache) {
     const q = (f.q || '').trim().toLowerCase();
     return db.services.filter(s => {
       if (f.vehicle && f.vehicle !== 'all' && s.vehicleId !== f.vehicle) return false;
       if (f.type && f.type !== 'all' && s.type !== f.type) return false;
       if (q) {
-        const hay = [...(s.parts || []).flatMap(p => [p.name, p.partNo]), s.notes, s.shop, typeLabel(s.type), s.title]
-          .join(' ').toLowerCase();
+        let hay = cache && cache.get(s);
+        if (hay === undefined) { hay = haystack(s, typeLabel); if (cache) cache.set(s, hay); }
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -178,6 +198,7 @@
   // ---------- build sheet (F-02) ----------
   /** Make build-sheet rows match the service's ticked parts. User-entered brand / notes / removedDate are kept. */
   function syncBuildFromService(db, s, uid, nowIso) {
+    if (!db.tombstones) db.tombstones = [];
     const ticked = (s.parts || []).filter(p => p.showOnBuild && p.id && (p.name || p.partNo));
     const keep = new Set();
     for (const p of ticked) {
@@ -187,17 +208,56 @@
                 removedDate: null, notes: '', sourceServiceId: s.id, sourcePartId: p.id, createdAt: nowIso };
         db.buildSheet.push(row);
       }
-      Object.assign(row, { vehicleId: s.vehicleId, name: p.name || p.partNo, partNo: p.partNo || '',
-        installedDate: s.date || null, installedOdo: s.odometer === '' ? null : s.odometer });
+      const next = { vehicleId: s.vehicleId, name: p.name || p.partNo, partNo: p.partNo || '',
+        installedDate: s.date || null, installedOdo: s.odometer === '' ? null : s.odometer };
+      if (Object.keys(next).some(k => row[k] !== next[k]) || !row.updatedAt) { Object.assign(row, next); row.updatedAt = nowIso; }
       keep.add(row.id);
     }
+    for (const r of db.buildSheet) if (r.sourceServiceId === s.id && !keep.has(r.id)) bury(db, 'buildSheet', r.id, nowIso);
     db.buildSheet = db.buildSheet.filter(r => r.sourceServiceId !== s.id || keep.has(r.id));
   }
 
-  // ---------- import / export ----------
-  const DATA_LISTS = ['vehicles', 'services', 'buildSheet', 'odometerLogs'];
+  // ---------- sync groundwork (R-04) ----------
+  /** Record a delete so a future sync can propagate it. */
+  function bury(db, collection, id, nowIso) {
+    if (!db.tombstones) db.tombstones = [];
+    const t = db.tombstones.find(x => x.collection === collection && x.id === id);
+    if (t) { if (t.deletedAt < nowIso) t.deletedAt = nowIso; }
+    else db.tombstones.push({ collection, id, deletedAt: nowIso });
+  }
 
-  /** Replace: incoming data wins; this device's settings (entitlement, last backup) are kept. */
+  /** Merge two copies of the data (e.g. this phone and the cloud). Per record the newest updatedAt wins
+   *  (ties broken deterministically); a tombstone removes a record unless the record was edited after the delete.
+   *  Settings are device-specific and always come from `local`. Pure: inputs are not changed. */
+  function mergeForSync(local, remote) {
+    const key = t => t.collection + '\u0000' + t.id;
+    const tomb = new Map();
+    for (const t of [...(local.tombstones || []), ...(remote.tombstones || [])]) {
+      const k = key(t), cur = tomb.get(k);
+      if (!cur || cur.deletedAt < t.deletedAt) tomb.set(k, { ...t });
+    }
+    const out = { ...local, tombstones: [] };
+    for (const c of COLLECTIONS) {
+      const byId = new Map();
+      for (const r of [...(local[c] || []), ...(remote[c] || [])]) {
+        const cur = byId.get(r.id);
+        if (!cur) { byId.set(r.id, r); continue; }
+        const a = cur.updatedAt || '', b = r.updatedAt || '';
+        if (b > a || (b === a && JSON.stringify(r) > JSON.stringify(cur))) byId.set(r.id, r);
+      }
+      out[c] = [...byId.values()].filter(r => {
+        const t = tomb.get(c + '\u0000' + r.id);
+        return !t || (r.updatedAt || '') > t.deletedAt;
+      }).sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+    }
+    out.tombstones = [...tomb.values()].sort((x, y) => key(x) < key(y) ? -1 : 1);
+    return out;
+  }
+
+  // ---------- import / export ----------
+  const DATA_LISTS = COLLECTIONS;
+
+  /** Replace: incoming data wins; this device's settings (entitlement, last backup, deviceId, account) are kept. */
   function replaceData(local, incoming) {
     return { ...incoming, settings: { ...incoming.settings, ...local.settings } };
   }
@@ -219,9 +279,10 @@
   }
 
   return {
-    SCHEMA, KEY_V1, KEY_V2, SchemaError,
+    SCHEMA, KEY_V1, KEY_V2, KEY_V3, COLLECTIONS, SchemaError,
     parseDate, isoDate, addMonths, addDays, daysBetween,
     blank, migrate, servicesFor, byDateDesc, currentOdo, oilStatus, entryTitle, filterServices,
     odometerReadings, mileageBuckets, avgPerDay, syncBuildFromService, replaceData, mergeData, exportPayload,
+    bury, mergeForSync, haystack,
   };
 });

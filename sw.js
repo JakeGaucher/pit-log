@@ -2,9 +2,9 @@
 // Cache-first app shell so the app opens instantly and offline. A new release installs in the
 // background and waits; the page shows "New version available — Reload" (F-05).
 // >>> Bump VERSION on every deploy. <<<
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const CACHE = 'pitlog-v' + VERSION;
-const SHELL = ['./', './index.html', './app.css', './core.js', './app.js', './manifest.webmanifest',
+const SHELL = ['./', './index.html', './app.css', './firebase-config.js', './core.js', './sync.js', './app.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
