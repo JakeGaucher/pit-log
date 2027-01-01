@@ -34,7 +34,14 @@
     { id: 'other', label: 'Other' },
   ];
   const typeLabel = id => (SERVICE_TYPES.find(t => t.id === id) || { label: id }).label;
-  const LIVERY = ['#e8392b', '#f28a1c', '#f6c431', '#19b5a5', '#2f6fe4', '#8e5cf0', '#f4efe2'];
+  // Vehicle identifier colours. The first seven are the originals; any other colour can be picked too.
+  const LIVERY_NAMES = {
+    '#e8392b': 'Red', '#f28a1c': 'Orange', '#f6c431': 'Yellow', '#19b5a5': 'Teal', '#2f6fe4': 'Blue', '#8e5cf0': 'Violet', '#f4efe2': 'Cream',
+    '#9b1c2e': 'Burgundy', '#ff6f61': 'Coral', '#b87333': 'Copper', '#c9a227': 'Gold', '#a8d129': 'Lime', '#2fae60': 'Green', '#1e5b3e': 'Racing green',
+    '#7cc4f5': 'Sky blue', '#1d3f8f': 'Navy', '#ff5fa8': 'Pink', '#7a3e9d': 'Plum', '#c3c8d0': 'Silver', '#6b7280': 'Grey', '#3a3f48': 'Graphite',
+  };
+  const LIVERY = Object.keys(LIVERY_NAMES);
+  const SKINS = { original: 'Original', bavaria: 'Bavaria', endurance: 'Endurance', rally: 'Rally', club: 'Club Racer', arcade: 'Arcade', stealth: 'Stealth' };
 
   // F-04: features that could be Pro. All open by default; the dev panel can gate them to try it out.
   const PRO_CANDIDATES = [
@@ -214,6 +221,15 @@
   };
   const stripes = '<div class="stripes"><i></i><i></i><i></i></div>';
 
+  // ---------- skins ----------
+  // A per-device preference kept with the UI state (pitlog.ui), so it never touches garage data or sync.
+  const skin = () => SKINS[ui.skin] ? ui.skin : 'original';
+  function applySkin() {
+    document.documentElement.dataset.skin = skin();
+    $('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue('--asphalt').trim();
+    $$('.skin-btn').forEach(b => { const on = b.dataset.skin === skin(); b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); });
+  }
+
   // ---------- render ----------
   function render() {
     $('#topdate').textContent = fmtDate(today()).replace(',', '');
@@ -275,7 +291,7 @@
       ${db.services.length > 5 ? '<button class="linkish" data-nav="log">See all</button>' : ''}</div>`;
     html += recent.length
       ? `<div class="list recent">${recent.map(s => entryHTML(s)).join('')}</div>`
-      : `<p class="muted" style="margin:4px 4px">No services logged yet. Tap <b style="color:var(--red)">+</b> to log one.</p>`;
+      : `<p class="muted" style="margin:4px 4px">No services logged yet. Tap <b style="color:var(--hi)">+</b> to log one.</p>`;
     return html;
   }
 
@@ -575,7 +591,7 @@
     if (isNew && gated('vehicleLimit') && !isPro() && db.vehicles.length >= 2) { requirePro('vehicleLimit'); return; }
     const nextNum = pad2((db.vehicles.reduce((m, x) => Math.max(m, parseInt(x.number) || 0), 0) + 1) % 100 || 1);
     v = v || { year: '', make: '', model: '', trim: '', nickname: '', unit: 'km', odometer: '',
-               oilIntervalDist: 8000, oilIntervalMonths: 6, number: nextNum, color: LIVERY[db.vehicles.length % LIVERY.length] };
+               oilIntervalDist: 8000, oilIntervalMonths: 6, number: nextNum, color: LIVERY.find(c => !db.vehicles.some(x => x.color === c)) || LIVERY[0] };
     const yNow = new Date().getFullYear() + 1;
     const years = Array.from({ length: yNow - 1959 }, (_, i) => yNow - i);
     const makeKnown = !v.make || MAKES.includes(v.make);
@@ -609,11 +625,11 @@
         <div class="field"><input type="number" inputmode="numeric" id="vf-int-d" value="${esc(v.oilIntervalDist)}"><span class="hint">distance</span></div>
         <div class="field"><input type="number" inputmode="numeric" id="vf-int-m" value="${esc(v.oilIntervalMonths)}"><span class="hint">months</span></div>
       </div>
-      <div class="grid2">
-        <div class="field"><label>Race number</label><input type="text" id="vf-num" maxlength="3" value="${esc(v.number)}" inputmode="numeric"></div>
-        <div class="field"><label>Livery</label>
-          <div class="swatches" id="vf-color">${LIVERY.map(c => `<button type="button" class="swatch ${v.color === c ? 'active' : ''}" data-c="${c}" style="--c:${c}"></button>`).join('')}</div></div>
-      </div>
+      <div class="field"><label>Race number</label><input type="text" id="vf-num" maxlength="3" value="${esc(v.number)}" inputmode="numeric" style="max-width:120px"></div>
+      <div class="field"><label>Colour</label>
+        <div class="swatches" id="vf-color">${LIVERY.map(c => `<button type="button" class="swatch ${v.color === c ? 'active' : ''}" data-c="${c}" style="--c:${c}" title="${LIVERY_NAMES[c]}" aria-label="${LIVERY_NAMES[c]}"></button>`).join('')}
+          ${LIVERY.includes(v.color) ? '<label class="swatch custom" title="Any colour">' : `<label class="swatch custom active" title="Any colour" data-c="${esc(v.color)}" style="--c:${esc(v.color)}">`}<input type="color" id="vf-custom" aria-label="Any colour" value="${/^#[0-9a-f]{6}$/i.test(v.color) ? v.color : '#e8392b'}"></label></div>
+        <span class="hint">The last one picks any colour.</span></div>
       ${isNew ? '' : `<button class="btn danger block" data-action="delete-vehicle" data-vehicle="${v.id}" style="margin-top:8px">Delete vehicle &amp; its history</button>`}`;
     const foot = `<button class="btn ghost" data-action="close-sheet">Cancel</button>
       <button class="btn primary" data-action="save-vehicle" data-vehicle="${isNew ? '' : v.id}">${isNew ? 'Add to garage' : 'Save'}</button>`;
@@ -660,8 +676,13 @@
           const d = $('#vf-int-d', sheet);
           if (u.dataset.u === 'mi' && d.value === '8000') d.value = 5000;
           if (u.dataset.u === 'km' && d.value === '5000') d.value = 8000; }
-        const sw = e.target.closest('.swatch');
+        const sw = e.target.closest('button.swatch');
         if (sw) $$('.swatch', sheet).forEach(b => b.classList.toggle('active', b === sw));
+      });
+      $('#vf-custom', sheet).addEventListener('input', e => {
+        const box = e.target.parentElement;
+        box.dataset.c = e.target.value; box.style.setProperty('--c', e.target.value);
+        $$('.swatch', sheet).forEach(b => b.classList.toggle('active', b === box));
       });
       if (!isNew && v.make && v.year) { modelTxt.value = v.model; loadModels(); }
     });
@@ -1004,6 +1025,10 @@
     const last = db.settings.lastBackupAt;
     openSheet('Setup', `
       ${accountGroup()}
+      <div class="settings-group">
+        <div class="label" style="margin-bottom:8px">Skin</div>
+        <div class="skins">${Object.entries(SKINS).map(([id, name]) => `<button class="skin-btn ${skin() === id ? 'active' : ''}" data-skin="${id}" data-action="skin" aria-pressed="${skin() === id}">${stripes}<span>${name}</span></button>`).join('')}</div>
+      </div>
       <div class="settings-group">
         <div class="label" style="margin-bottom:8px">Backup</div>
         ${sizeWarn}
@@ -1364,6 +1389,7 @@
       case 'sheet-bg': if (e.target === a) dismissSheet(); break;
       case 'close-sheet': closeSheet(); break;
       case 'settings': settingsSheet(); break;
+      case 'skin': ui.skin = a.dataset.skin; saveUI(); applySkin(); break;
       case 'sign-in': signInSheet('in', acct() ? acct().email : ''); break;
       case 'auth-mode': signInSheet(a.dataset.mode, $('#au-email').value.trim()); break;
       case 'auth-reset': resetPass(); break;
@@ -1481,6 +1507,7 @@
   });
 
   // ---------- boot ----------
+  applySkin();
   render();
   // Sync on open, when coming back to the app, and when the connection returns.
   scheduleSync(300);
