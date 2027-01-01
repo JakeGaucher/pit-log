@@ -22,6 +22,7 @@
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body {
   background: var(--asphalt);
@@ -337,7 +338,7 @@ mark { background: rgba(246,196,49,.35); color: inherit; border-radius: 3px; pad
 .field > label, .label { font-size: 11px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
-input[type=text], input[type=number], input[type=date], input[type=search], select, textarea {
+input[type=email], input[type=password], input[type=text], input[type=number], input[type=date], input[type=search], select, textarea {
   width: 100%; font-size: 16px;
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
   padding: 11px 12px; outline: none; appearance: none; -webkit-appearance: none;
@@ -569,3 +570,57 @@ input:focus, select:focus, textarea:focus { border-color: var(--yellow); }
 #print-root .pr-note { font-size: 9pt; color: #555; margin-top: 2px; white-space: pre-wrap; }
 #print-root .pr-removed td { color: #777; }
 #print-root .pr-foot { margin-top: 18px; font-size: 8pt; color: #777; border-top: .5pt solid #ccc; padding-top: 6px; }
+
+
+/* =================== v0.3 polish (R-03) =================== */
+/* headers never wrap; scale down on narrow phones */
+.view-title { gap: 10px; }
+.view-title h1 { white-space: nowrap; font-size: clamp(24px, 7.6vw, 30px); }
+.backup-btn { flex: none; padding: 6px 10px 6px 9px; }
+.backup-btn small { white-space: nowrap; }
+.section-head h2 { white-space: nowrap; flex: none; }
+.section-head .eyebrow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.section-head .rule { min-width: 12px; }
+/* tab bar labels stay on one line */
+.tab { white-space: nowrap; letter-spacing: .08em; }
+/* oil sticker: due values scale so the date never clips */
+.sticker .due-row { gap: 6px; }
+.sticker .due-val { font-size: clamp(16px, 5.1vw, 25px); }
+.sticker .due-val small { font-size: .52em; }
+.sticker .meta { flex-wrap: wrap; row-gap: 2px; }
+/* garage hero: edit is an icon in the corner so the name has room */
+.hero { position: relative; }
+.hero .hero-edit { position: absolute; top: 14px; right: 12px; z-index: 2; }
+.hero .hero-open { padding-right: 40px; }
+.hero h2 { font-size: clamp(19px, 6vw, 24px); overflow-wrap: anywhere; }
+.stat { min-width: 0; }
+.stat .v { font-size: clamp(14px, 4.6vw, 18px); overflow-wrap: anywhere; }
+.stat .l { overflow-wrap: anywhere; }
+/* service form: part name gets a full row on every phone */
+.part-row { grid-template-columns: 1fr 64px 34px; }
+.part-row .p-name { grid-column: 1 / -1; }
+/* build sheet rows: meta column can't squeeze the part name */
+.b-meta { white-space: nowrap; }
+.more-btn { margin-top: 10px; }
+.more-btn .muted { font-style: normal; text-transform: none; letter-spacing: 0; font-weight: 600; margin-left: 4px; }
+/* tap targets */
+.linkish { padding: 8px 2px; }
+.chip { min-height: 36px; }
+.seg.mini button { min-height: 32px; }
+@media (max-width: 380px) {
+  main { padding-left: 12px; padding-right: 12px; }
+  .rail { margin: 0 -12px; padding-left: 12px; padding-right: 12px; }
+  .rail > * { flex-basis: 90%; }
+  .chips, .garage-tabs { margin-left: -12px; margin-right: -12px; padding-left: 12px; padding-right: 12px; }
+  .stats { gap: 6px; }
+  .stat { padding: 9px 8px; }
+  .tab { font-size: 9px; }
+}
+
+/* =================== v0.4 account (R-07) =================== */
+.acct-btn { flex-direction: column; gap: 2px; align-items: flex-start; text-transform: none; letter-spacing: 0; font-style: normal; text-align: left; }
+.acct-btn span { overflow-wrap: anywhere; }
+.acct-btn small { color: var(--muted); font-weight: 600; }
+.auth-links { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; }
+.auth-links .linkish { font-size: 14px; min-height: 40px; }
+#au-msg:empty, #da-msg:empty { display: none; }

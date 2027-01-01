@@ -2,9 +2,12 @@
 // Cache-first app shell so the app opens instantly and offline. A new release installs in the
 // background and waits; the page shows "New version available — Reload" (F-05).
 // >>> Bump VERSION on every deploy. <<<
-const VERSION = '0.2.0';
+const VERSION = '0.4.0';
 const CACHE = 'pitlog-v' + VERSION;
-const SHELL = ['./', './index.html', './app.css', './core.js', './app.js', './manifest.webmanifest',
+// Firebase SDK files never change for a given version: keep them so a signed-in app still opens its account offline.
+const SDK_CACHE = 'pitlog-sdk-13.5.1';
+const SDK_URL = new URL('./vendor/firebase-13.5.1.js', self.location).href; // loaded only once someone signs in, then kept
+const SHELL = ['./', './index.html', './app.css', './firebase-config.js', './core.js', './sync.js', './app.js', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
@@ -16,11 +19,16 @@ self.addEventListener('message', e => {
   if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('pitlog-') && k !== CACHE).map(k => caches.delete(k))))
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('pitlog-') && k !== CACHE && k !== SDK_CACHE).map(k => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
+  if (e.request.method === 'GET' && e.request.url === SDK_URL) {
+    e.respondWith(caches.open(SDK_CACHE).then(c => c.match(e.request.url).then(hit => hit ||
+      fetch(e.request).then(res => { if (res.ok) c.put(e.request.url, res.clone()); return res; }))));
+    return;
+  }
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
     caches.open(CACHE).then(c => c.match(e.request, { ignoreSearch: true }).then(hit => hit ||

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Pit Log v0.2 migration + behaviour tests (R-01).
+// Pit Log migration + behaviour tests (R-01 v1→v2, R-04 v2→v3) and sync-merge tests.
 // Usage: node tests/run-tests.js [path/to/your/pitlog-backup.json ...]
 // Extra paths are treated as real v0.1 exports and get the full fixture treatment.
 const fs = require('fs');
@@ -7,6 +7,9 @@ const path = require('path');
 const assert = require('assert');
 const C = require('../core.js');
 const V1 = require('./v01-reference.js');
+const V2 = require('./v02-core.js'); // v0.2.0 core.js, verbatim
+const NOW = '2026-12-31T12:00:00.000Z';
+const OPTS = { now: NOW, newId: () => 'device-test' };
 
 const typeLabel = id => id; // labels don't matter for equivalence; same function both sides
 let pass = 0, fail = 0;
@@ -35,7 +38,15 @@ fixtures['unknown fields are preserved'] = {
 };
 for (const p of process.argv.slice(2)) fixtures[`USER FILE ${path.basename(p)}`] = JSON.parse(fs.readFileSync(p, 'utf8'));
 
-// Expected v2 output built independently of migrate(): v1 + exactly the new defaults.
+// Expected output built independently of migrate(): v1 + exactly the v2 defaults, then the v3 defaults.
+function expectedV3(v1) {
+  const v2 = expectedV2(v1);
+  const stamp = r => ({ ...r, updatedAt: r.updatedAt || r.createdAt || NOW });
+  return { ...v2, schemaVersion: 3,
+    settings: { ...v2.settings, deviceId: 'device-test', account: null },
+    vehicles: v2.vehicles.map(stamp), services: v2.services.map(stamp), buildSheet: v2.buildSheet.map(stamp), odometerLogs: v2.odometerLogs.map(stamp),
+    tombstones: [] };
+}
 function expectedV2(v1) {
   return {
     ...v1, schemaVersion: 2,
@@ -51,19 +62,20 @@ const TODAYS = ['2026-11-18', '2026-12-31', '2027-02-15', '2027-08-01'];
 for (const [name, fx] of Object.entries(fixtures)) {
   console.log(`\n${name}`);
   const input = clone(fx);
-  const m = C.migrate(input);
+  const m = C.migrate(input, OPTS);
 
-  test('migrate(v1) equals expected v2 output exactly', () => assert.deepStrictEqual(m, expectedV2(fx)));
+  test('migrate(v1) equals expected v3 output exactly', () => assert.deepStrictEqual(m, expectedV3(fx)));
+  test('v0.2 path agrees: v0.2 migrate then v0.3 migrate gives the same result', () => assert.deepStrictEqual(C.migrate(V2.migrate(clone(fx)), OPTS), m));
   test('input object is not mutated', () => assert.deepStrictEqual(input, fx));
   test('every v1 vehicle/service field survives unchanged', () => {
     fx.vehicles.forEach((v, i) => Object.keys(v).forEach(k => assert.deepStrictEqual(m.vehicles[i][k], v[k], `vehicle.${k}`)));
     fx.services.forEach((s, i) => Object.keys(s).filter(k => k !== 'parts').forEach(k => assert.deepStrictEqual(m.services[i][k], s[k], `service.${k}`)));
   });
-  test('migrating an already-v2 file is a no-op', () => assert.deepStrictEqual(C.migrate(clone(m)), m));
+  test('migrating an already-v3 file is a no-op', () => assert.deepStrictEqual(C.migrate(clone(m)), m));
   test('v2 export → import round-trip is identical (ignoring exportedAt)', () => {
     const file = JSON.parse(JSON.stringify(C.exportPayload(m, '2026-11-18T20:00:00.000Z')));
     assert.ok(file.exportedAt);
-    const back = C.replaceData(m, C.migrate(file));
+    const back = C.replaceData(m, C.migrate(file, OPTS));
     assert.deepStrictEqual(stripExportedAt(back), m);
   });
   test('oil sticker identical before/after migration (4 dates)', () => {
@@ -89,8 +101,8 @@ for (const [name, fx] of Object.entries(fixtures)) {
 }
 
 console.log('\nRefusals');
-test('a v3 file is refused with a "newer" error', () => {
-  assert.throws(() => C.migrate({ schemaVersion: 3, vehicles: [], services: [] }), e => e.code === 'newer');
+test('a v4 file is refused with a "newer" error', () => {
+  assert.throws(() => C.migrate({ schemaVersion: 4, vehicles: [], services: [] }), e => e.code === 'newer');
 });
 test('non-Pit-Log JSON is refused', () => {
   assert.throws(() => C.migrate({ hello: 'world' }), e => e.code === 'invalid');
@@ -121,7 +133,7 @@ test('F-26 backwards odometer segment is ignored', () => {
   assert.deepStrictEqual(Object.keys(b), ['2026-02']);
 });
 test('F-26 readings merge services, logs and purchase without duplicates', () => {
-  const db = C.migrate(clone(real)); const v = db.vehicles[0];
+  const db = C.migrate(clone(real), OPTS); const v = db.vehicles[0];
   v.purchase = { date: '2020-05-01', price: 28000, odometer: 120000, seller: 'Private', notes: '' };
   db.odometerLogs.push({ id: 'l1', vehicleId: v.id, date: '2026-07-20', odometer: 236950 }); // same day as a service, higher
   const r = C.odometerReadings(db, v);
@@ -130,7 +142,7 @@ test('F-26 readings merge services, logs and purchase without duplicates', () =>
   assert.strictEqual(r.find(x => x.date === '2026-07-20').odo, 236950);
 });
 test('F-02 build sheet sync keeps user fields and drops unticked parts', () => {
-  const db = C.migrate({ schemaVersion: 1, vehicles: [{ id: 'v' }], services: [] });
+  const db = C.migrate({ schemaVersion: 1, vehicles: [{ id: 'v' }], services: [] }, OPTS);
   let n = 0; const uid = () => 'r' + (++n);
   const s = { id: 's', vehicleId: 'v', date: '2026-05-01', odometer: 1000, type: 'upgrade',
     parts: [{ id: 'p1', name: 'Bilstein 5100', partNo: '24-186', qty: 2, showOnBuild: true }, { id: 'p2', name: 'Bolts', showOnBuild: false }] };
@@ -144,12 +156,126 @@ test('F-02 build sheet sync keeps user fields and drops unticked parts', () => {
   assert.strictEqual(db.buildSheet.length, 0);
 });
 test('import merge adds only new ids; replace keeps device settings', () => {
-  const a = C.migrate(clone(real)); a.settings.lastBackupAt = 'X';
+  const a = C.migrate(clone(real), OPTS); a.settings.lastBackupAt = 'X';
   const b = clone(a); b.services.push({ ...b.services[0], id: 'new1' }); b.services[0].notes = 'changed'; b.settings.lastBackupAt = 'Y';
   const { data, added } = C.mergeData(a, b);
   assert.strictEqual(added.services, 1); assert.strictEqual(data.services.length, a.services.length + 1);
   assert.notStrictEqual(data.services[0].notes, 'changed');
   assert.strictEqual(C.replaceData(a, b).settings.lastBackupAt, 'X');
+});
+
+// ===================== v0.2 data → v0.3 (R-04) =====================
+// Build realistic v2 data with the real v0.2 code: migrate v1, then add purchase, build sheet, odometer logs.
+function v2Rich() {
+  const d = V2.migrate(clone(real));
+  d.vehicles[0].purchase = { date: '2021-04-10', price: 31500, odometer: 168000, seller: 'Private sale', notes: '' };
+  const s = { id: 'up1', vehicleId: d.vehicles[0].id, date: '2026-11-12', odometer: 242600, type: 'upgrade', title: 'Lift kit', cost: '', shop: 'DIY', notes: '',
+    createdAt: '2026-11-12T18:00:00.000Z', parts: [{ id: 'pa', name: 'Bilstein 6112', partNo: '47-310880', qty: 2, showOnBuild: true }, { id: 'pb', name: 'Hardware', partNo: '', qty: 1, showOnBuild: false }] };
+  d.services.push(s); V2.syncBuildFromService(d, s, (() => { let n = 0; return () => 'b' + (++n); })(), '2026-11-12T18:00:00.000Z');
+  d.buildSheet.push({ id: 'man1', vehicleId: d.vehicles[0].id, name: 'ARB bumper', brand: 'ARB', partNo: '', installedDate: null, installedOdo: null, removedDate: null, notes: '', sourceServiceId: null, createdAt: '2026-11-13T00:00:00.000Z' });
+  d.odometerLogs.push({ id: 'o1', vehicleId: d.vehicles[0].id, date: '2026-10-01', odometer: 241000, createdAt: '2026-10-01T00:00:00.000Z' },
+                      { id: 'o2', vehicleId: d.vehicles[0].id, date: '2026-11-17', odometer: 243200 }); // no createdAt → backfilled with NOW
+  d.settings.lastBackupAt = '2026-11-18T20:00:00.000Z';
+  return d;
+}
+const v2Fixtures = { 'v2 rich (built with v0.2 code)': v2Rich(), 'v2 empty': V2.migrate({ schemaVersion: 1, vehicles: [], services: [] }) };
+for (const [name, fx] of Object.entries(v2Fixtures)) {
+  console.log(`\n${name}`);
+  const input = clone(fx);
+  const m = C.migrate(input, OPTS);
+  const L = id => id;
+  test('migrate(v2) = v2 + updatedAt/tombstones/deviceId/account only', () => {
+    const stamp = r => ({ ...r, updatedAt: r.createdAt || NOW });
+    assert.deepStrictEqual(m, { ...fx, schemaVersion: 3, settings: { ...fx.settings, deviceId: 'device-test', account: null }, tombstones: [],
+      vehicles: fx.vehicles.map(stamp), services: fx.services.map(stamp), buildSheet: fx.buildSheet.map(stamp), odometerLogs: fx.odometerLogs.map(stamp) });
+  });
+  test('input not mutated', () => assert.deepStrictEqual(input, fx));
+  test('v3 no-op and round-trip', () => {
+    assert.deepStrictEqual(C.migrate(clone(m)), m);
+    const file = JSON.parse(JSON.stringify(C.exportPayload(m, NOW)));
+    assert.deepStrictEqual(stripExportedAt(C.replaceData(m, C.migrate(file))), m);
+  });
+  test('behaviour identical to v0.2 (stickers, odometer, sort, filter, titles, mileage)', () => {
+    for (const t of TODAYS) for (const v of fx.vehicles) {
+      const a = V2.oilStatus(fx, v, t), b = C.oilStatus(m, m.vehicles.find(x => x.id === v.id), t);
+      assert.deepStrictEqual(b && { ...b, last: b.last.id }, a && { ...a, last: a.last.id }, `${v.id} @ ${t}`);
+      assert.strictEqual(C.currentOdo(m, v), V2.currentOdo(fx, v));
+      const ra = V2.odometerReadings(fx, v), rb = C.odometerReadings(m, m.vehicles.find(x => x.id === v.id));
+      assert.deepStrictEqual(rb, ra);
+      for (const mode of ['month', 'year']) assert.deepStrictEqual(C.mileageBuckets(rb, mode), V2.mileageBuckets(ra, mode));
+      assert.strictEqual(C.avgPerDay(rb, t), V2.avgPerDay(ra, t));
+    }
+    assert.deepStrictEqual([...m.services].sort(C.byDateDesc).map(s => s.id), [...fx.services].sort(V2.byDateDesc).map(s => s.id));
+    const cache = new Map();
+    for (const q of ['', 'bil', 'mobil', '90915', 'lift', 'zzz']) for (const fv of ['all', ...fx.vehicles.map(v => v.id)]) for (const ft of ['all', 'oil', 'upgrade']) {
+      const a = V2.filterServices(fx, { q, vehicle: fv, type: ft }, L).map(s => s.id);
+      assert.deepStrictEqual(C.filterServices(m, { q, vehicle: fv, type: ft }, L).map(s => s.id), a);
+      assert.deepStrictEqual(C.filterServices(m, { q, vehicle: fv, type: ft }, L, cache).map(s => s.id), a, 'cached');
+    }
+    for (const s of fx.services) assert.strictEqual(C.entryTitle(s, L), V2.entryTitle(s, L));
+  });
+}
+
+console.log('\nSync groundwork (R-04)');
+const rec = (id, updatedAt, extra = {}) => ({ id, updatedAt, ...extra });
+const mk = o => ({ schemaVersion: 3, settings: { deviceId: 'x' }, vehicles: [], services: [], buildSheet: [], odometerLogs: [], tombstones: [], ...o });
+test('merge: newest updatedAt wins per record; settings stay local', () => {
+  const a = mk({ settings: { deviceId: 'A' }, services: [rec('s1', '2026-01-01', { notes: 'old' }), rec('s2', '2026-03-01', { notes: 'a' })] });
+  const b = mk({ settings: { deviceId: 'B' }, services: [rec('s1', '2026-02-01', { notes: 'new' }), rec('s3', '2026-01-05')] });
+  const r = C.mergeForSync(a, b);
+  assert.deepStrictEqual(r.services.map(s => [s.id, s.notes]), [['s1', 'new'], ['s2', 'a'], ['s3', undefined]]);
+  assert.strictEqual(r.settings.deviceId, 'A');
+});
+test('merge: tombstone removes an older record; an edit after the delete survives', () => {
+  const a = mk({ services: [rec('s1', '2026-01-01'), rec('s2', '2026-05-01')] });
+  const b = mk({ tombstones: [{ collection: 'services', id: 's1', deletedAt: '2026-02-01' }, { collection: 'services', id: 's2', deletedAt: '2026-04-01' }] });
+  const r = C.mergeForSync(a, b);
+  assert.deepStrictEqual(r.services.map(s => s.id), ['s2']);
+  assert.strictEqual(r.tombstones.length, 2);
+});
+test('merge: commutative, idempotent, inputs untouched', () => {
+  const a = mk({ vehicles: [rec('v1', '2026-01-02', { n: 1 })], services: [rec('s1', '2026-01-01'), rec('s9', '2026-01-01', { n: 'a' })], tombstones: [{ collection: 'services', id: 's4', deletedAt: '2026-01-03' }] });
+  const b = mk({ vehicles: [rec('v1', '2026-01-02', { n: 2 })], services: [rec('s4', '2026-01-02'), rec('s9', '2026-01-01', { n: 'b' })] });
+  const a0 = clone(a), b0 = clone(b);
+  const ab = C.mergeForSync(a, b), ba = C.mergeForSync(b, a);
+  const strip = x => { const { settings, ...r } = x; return r; };
+  assert.deepStrictEqual(strip(ab), strip(ba));
+  assert.deepStrictEqual(C.mergeForSync(ab, ab), ab);
+  assert.deepStrictEqual(C.mergeForSync(ab, b), ab);
+  assert.deepStrictEqual([a, b], [a0, b0]);
+  assert.deepStrictEqual(ab.services.map(s => s.id), ['s1', 's9']);
+});
+test('merge result does not depend on field order (Firestore re-orders fields)', () => {
+  const a = mk({ services: [{ id: 's', updatedAt: 'T', a: 1, b: 2 }] }), b = mk({ services: [{ b: 3, a: 1, updatedAt: 'T', id: 's' }] });
+  assert.strictEqual(C.canon(C.mergeForSync(a, b).services), C.canon(C.mergeForSync(b, a).services));
+  assert.strictEqual(C.canon({ a: 1, b: { d: 1, c: [2] } }), C.canon({ b: { c: [2], d: 1 }, a: 1 }));
+});
+test('backup files never carry the signed-in account', () => {
+  const d = mk({ settings: { deviceId: 'x', lastUid: 'U1', account: { uid: 'U1', email: 'me@example.com' } } });
+  assert.ok(!/U1|example/.test(JSON.stringify(C.exportPayload(d, NOW))));
+  assert.strictEqual(d.settings.account.uid, 'U1');
+});
+test('bury: one tombstone per record, keeps latest time', () => {
+  const d = mk({});
+  C.bury(d, 'services', 's1', '2026-01-01'); C.bury(d, 'services', 's1', '2026-02-01'); C.bury(d, 'services', 's1', '2025-12-01');
+  assert.deepStrictEqual(d.tombstones, [{ collection: 'services', id: 's1', deletedAt: '2026-02-01' }]);
+});
+test('build sheet sync stamps updatedAt and buries dropped rows', () => {
+  const d = C.migrate({ schemaVersion: 1, vehicles: [{ id: 'v' }], services: [] }, OPTS);
+  const s = { id: 's', vehicleId: 'v', date: '2026-05-01', odometer: 1, type: 'upgrade', parts: [{ id: 'p', name: 'X', showOnBuild: true }] };
+  C.syncBuildFromService(d, s, () => 'r1', 'T1');
+  assert.strictEqual(d.buildSheet[0].updatedAt, 'T1');
+  C.syncBuildFromService(d, s, () => 'r2', 'T2');
+  assert.strictEqual(d.buildSheet[0].updatedAt, 'T1', 'unchanged row keeps its stamp');
+  s.parts[0].showOnBuild = false; C.syncBuildFromService(d, s, () => 'r3', 'T3');
+  assert.deepStrictEqual(d.tombstones, [{ collection: 'buildSheet', id: 'r1', deletedAt: 'T3' }]);
+});
+test('search cache gives identical results to uncached on a large dataset', () => {
+  const big = C.migrate(require('./fixtures/v1-real-shape.json'), OPTS);
+  for (let i = 0; i < 2000; i++) big.services.push({ ...big.services[i % 7], id: 'x' + i, notes: 'n' + i });
+  const cache = new Map();
+  for (const q of ['n1', 'n19', 'filter', 'x']) assert.deepStrictEqual(
+    C.filterServices(big, { q }, id => id, cache).map(s => s.id), C.filterServices(big, { q }, id => id).map(s => s.id));
 });
 
 console.log(`\n${pass} passed, ${fail} failed`);

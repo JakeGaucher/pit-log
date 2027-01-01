@@ -1,0 +1,10 @@
+rules_version = '2';
+// Pit Log: each signed-in user can read and write only their own garage under users/{uid}.
+// Paste into Firebase console → Firestore Database → Rules, then Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+  }
+}
